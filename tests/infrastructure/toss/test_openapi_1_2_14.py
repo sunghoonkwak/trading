@@ -49,3 +49,30 @@ def test_list_stocks_builds_validated_query():
     with pytest.raises(ValueError, match="market"):
         list_stocks(market="KRX", access_token="token")
 
+
+def test_get_stock_investor_trading_builds_validated_query():
+    from infrastructure.toss.get_stock_trading_trends import get_stock_investor_trading
+
+    captured = {}
+
+    def fake_urlopen(api_request, timeout):
+        captured["url"] = api_request.full_url
+        return _Response({"result": {"nextUntil": None, "records": []}})
+
+    assert get_stock_investor_trading(
+        symbol="005930",
+        count=20,
+        until="2026-07-16",
+        access_token="token",
+        base_url="https://example.test",
+        urlopen=fake_urlopen,
+    ) == {"nextUntil": None, "records": []}
+    assert captured["url"] == (
+        "https://example.test/api/v1/stocks/005930/investor-trading?"
+        "count=20&until=2026-07-16"
+    )
+
+    with pytest.raises(ValueError, match="symbol"):
+        get_stock_investor_trading(symbol="AAPL", access_token="token")
+    with pytest.raises(ValueError, match="count"):
+        get_stock_investor_trading(symbol="005930", count=101, access_token="token")
