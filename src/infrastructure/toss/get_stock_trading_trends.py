@@ -108,6 +108,30 @@ def get_stock_credit_trades(
     )
 
 
+def get_stock_securities_lending(
+    *,
+    symbol: str,
+    access_token: str,
+    count: int | None = None,
+    until: str | None = None,
+    base_url: str = DEFAULT_BASE_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+    urlopen: Callable[..., object] = request.urlopen,
+) -> dict[str, object]:
+    """Return daily securities-lending data for a Korean stock."""
+    return _get_stock_trading_trend(
+        symbol=symbol,
+        endpoint="securities-lending",
+        name="stock securities lending",
+        access_token=access_token,
+        count=count,
+        until=until,
+        base_url=base_url,
+        timeout=timeout,
+        urlopen=urlopen,
+    )
+
+
 def _get_stock_trading_trend(
     *,
     symbol: str,

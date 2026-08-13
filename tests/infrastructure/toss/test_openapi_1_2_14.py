@@ -136,3 +136,24 @@ def test_get_stock_credit_trades_builds_query():
     assert captured["url"] == (
         "https://example.test/api/v1/stocks/005930/credit-trades?until=2026-07-16"
     )
+
+
+def test_get_stock_securities_lending_builds_query():
+    from infrastructure.toss.get_stock_trading_trends import get_stock_securities_lending
+
+    captured = {}
+
+    def fake_urlopen(api_request, timeout):
+        captured["url"] = api_request.full_url
+        return _Response({"result": {"nextUntil": None, "records": []}})
+
+    assert get_stock_securities_lending(
+        symbol="005930",
+        count=100,
+        access_token="token",
+        base_url="https://example.test",
+        urlopen=fake_urlopen,
+    ) == {"nextUntil": None, "records": []}
+    assert captured["url"] == (
+        "https://example.test/api/v1/stocks/005930/securities-lending?count=100"
+    )
