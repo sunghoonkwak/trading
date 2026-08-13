@@ -46,8 +46,24 @@ def test_list_stocks_builds_validated_query():
     assert captured["headers"] == {"Authorization": "Bearer token"}
     assert captured["timeout"] == 10.0
 
+    assert list_stocks(
+        market="KOSPI",
+        common_share=False,
+        access_token="token",
+        base_url="https://example.test",
+        urlopen=fake_urlopen,
+    ) == [{"symbol": "005930"}]
+    assert captured["url"] == "https://example.test/api/v1/stocks/all?market=KOSPI&commonShare=false"
     with pytest.raises(ValueError, match="market"):
         list_stocks(market="KRX", access_token="token")
+    with pytest.raises(ValueError, match="common_share"):
+        list_stocks(
+            market="KOSPI",
+            common_share=1,
+            access_token="token",
+            base_url="https://example.test",
+            urlopen=fake_urlopen,
+        )
 
 
 def test_get_stock_investor_trading_builds_validated_query():
@@ -78,6 +94,22 @@ def test_get_stock_investor_trading_builds_validated_query():
         get_stock_investor_trading(symbol="１２３４５６", access_token="token")
     with pytest.raises(ValueError, match="count"):
         get_stock_investor_trading(symbol="005930", count=101, access_token="token")
+    with pytest.raises(ValueError, match="count"):
+        get_stock_investor_trading(
+            symbol="005930",
+            count=True,
+            access_token="token",
+            base_url="https://example.test",
+            urlopen=fake_urlopen,
+        )
+    with pytest.raises(ValueError, match="count"):
+        get_stock_investor_trading(
+            symbol="005930",
+            count=1.5,
+            access_token="token",
+            base_url="https://example.test",
+            urlopen=fake_urlopen,
+        )
 
 
 def test_get_stock_program_trades_builds_query():

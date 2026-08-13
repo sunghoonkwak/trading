@@ -827,6 +827,61 @@ class TossRateLimitTest(unittest.TestCase):
         self.assertIn("Toss API query failed", notifications[0])
         self.assertIn("network down", notifications[0])
 
+    def test_request_json_rejects_malformed_success_payload(self):
+        from infrastructure.toss.client import request_json
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        notifications = []
+        manager = TossRateLimitManager(sleep_func=lambda _seconds: None)
+
+        class MalformedResponse:
+            headers = {}
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, traceback):
+                return False
+
+            def read(self):
+                return b"{"
+
+        with self.assertRaisesRegex(RuntimeError, "invalid JSON"):
+            request_json(
+                request.Request("https://example.test/api/v1/stocks", method="GET"),
+                group="STOCK",
+                action_name="stocks",
+                timeout=10.0,
+                urlopen=lambda *_args, **_kwargs: MalformedResponse(),
+                rate_limiter=manager,
+                notify_func=notifications.append,
+            )
+
+        self.assertEqual(len(notifications), 1)
+        self.assertIn("invalid JSON", notifications[0])
+
+    def test_request_json_rejects_non_object_success_payload(self):
+        from infrastructure.toss.client import request_json
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        notifications = []
+        manager = TossRateLimitManager(sleep_func=lambda _seconds: None)
+
+        with self.assertRaisesRegex(RuntimeError, "must be a JSON object"):
+            request_json(
+                request.Request("https://example.test/api/v1/stocks", method="GET"),
+                group="STOCK",
+                action_name="stocks",
+                timeout=10.0,
+                urlopen=lambda *_args, **_kwargs: _response([]),
+                rate_limiter=manager,
+                notify_func=notifications.append,
+            )
+
+        self.assertEqual(len(notifications), 1)
+        self.assertIn("must be a JSON object", notifications[0])
+
     def test_market_helpers_share_default_request_interval(self):
         from infrastructure.toss.get_exchange_rate import get_exchange_rate
         from infrastructure.toss.get_orderbook import get_orderbook

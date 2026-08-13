@@ -39,7 +39,23 @@ def request_json(
             )
             with response_context as response:
                 raw_body = response.read().decode("utf-8")
-                payload = json.loads(raw_body) if raw_body else {}
+                try:
+                    payload = json.loads(raw_body) if raw_body else {}
+                except json.JSONDecodeError as exc:
+                    _raise_invalid_success_response(
+                        group=group,
+                        action_name=action_name,
+                        reason="invalid JSON",
+                        notify_func=notify_func,
+                        cause=exc,
+                    )
+                if not isinstance(payload, dict):
+                    _raise_invalid_success_response(
+                        group=group,
+                        action_name=action_name,
+                        reason="response must be a JSON object",
+                        notify_func=notify_func,
+                    )
                 headers = getattr(response, "headers", {})
                 rate_limiter.update_from_headers(group, headers)
                 status = int(getattr(response, "status", 200))
@@ -89,6 +105,26 @@ def request_json(
                 notify_func=notify_func,
             )
             raise RuntimeError(message) from exc
+
+
+def _raise_invalid_success_response(
+    *,
+    group: str,
+    action_name: str,
+    reason: str,
+    notify_func: Callable[[str], None] | None,
+    cause: Exception | None = None,
+) -> None:
+    message = f"Toss {action_name} response failed: {reason}"
+    _send_failure_notification(
+        group=group,
+        action_name=action_name,
+        message=message,
+        notify_func=notify_func,
+    )
+    if cause is None:
+        raise RuntimeError(message)
+    raise RuntimeError(message) from cause
 
 
 def _summarize_error_details(details: str, max_length: int = 300) -> str:

@@ -51,6 +51,8 @@ def list_stocks(
             raise ValueError("Unsupported security_type.")
         params["securityType"] = security_type
     if common_share is not None:
+        if not isinstance(common_share, bool):
+            raise ValueError("common_share must be a boolean.")
         params["commonShare"] = str(common_share).lower()
 
     url = f"{base_url.rstrip('/')}/api/v1/stocks/all?{parse.urlencode(params)}"

@@ -147,8 +147,9 @@ def _get_stock_trading_trend(
     symbol = symbol.strip()
     if not _KR_SYMBOL_PATTERN.fullmatch(symbol):
         raise ValueError("symbol must be a six-digit Korean stock code.")
-    if count is not None and not 1 <= count <= 100:
-        raise ValueError("count must be between 1 and 100.")
+    if count is not None:
+        if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 100:
+            raise ValueError("count must be an integer between 1 and 100.")
 
     params: dict[str, object] = {}
     if count is not None:
