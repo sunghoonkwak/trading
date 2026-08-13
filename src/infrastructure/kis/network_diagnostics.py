@@ -17,7 +17,7 @@ def build_reconnection_network_diagnostic() -> str:
             addresses = sorted(
                 {result[4][0] for result in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
             )
-            results.append(f"{host}=resolved({','.join(addresses)})")
+            results.append(f"{host}=resolved({','.join(map(str, addresses))})")
         except socket.gaierror as error:
             results.append(f"{host}=dns-error({error})")
     return "; ".join(results)
