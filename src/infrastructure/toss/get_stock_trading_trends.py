@@ -9,7 +9,7 @@ from urllib import parse, request
 from infrastructure.toss.auth import DEFAULT_BASE_URL, DEFAULT_TIMEOUT
 from infrastructure.toss.get_orderbook import _get_payload
 
-_KR_SYMBOL_PATTERN = re.compile(r"\d{6}")
+_KR_SYMBOL_PATTERN = re.compile(r"[0-9]{6}")
 
 
 def get_stock_investor_trading(

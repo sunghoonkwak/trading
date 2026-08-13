@@ -74,6 +74,8 @@ def test_get_stock_investor_trading_builds_validated_query():
 
     with pytest.raises(ValueError, match="symbol"):
         get_stock_investor_trading(symbol="AAPL", access_token="token")
+    with pytest.raises(ValueError, match="symbol"):
+        get_stock_investor_trading(symbol="１２３４５６", access_token="token")
     with pytest.raises(ValueError, match="count"):
         get_stock_investor_trading(symbol="005930", count=101, access_token="token")
 
