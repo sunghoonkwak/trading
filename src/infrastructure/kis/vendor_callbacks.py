@@ -8,6 +8,7 @@ from infrastructure.kis.logger import (
     log_api_resp_debug,
     log_ws_send,
 )
+from infrastructure.kis.network_diagnostics import log_reconnection_network_diagnostics
 from infrastructure.kis.ws_notifications import (
     build_reconnection_failure_message,
     build_reconnection_success_message,
@@ -75,6 +76,7 @@ def _handle_websocket_event(event: str, **payload: Any) -> None:
             parse_mode="HTML",
         )
     elif event == "reconnection_failure":
+        log_reconnection_network_diagnostics(int(payload["attempt_number"]))
         _send_notification(
             build_reconnection_failure_message(
                 int(payload["attempt_number"]), payload["error"]

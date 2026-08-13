@@ -52,3 +52,33 @@ def test_vendor_callbacks_publish_alerts_and_state_through_adapters():
 
     assert alerts == [("[WS] Connected", "SUCCESS")]
     assert states == ["connected"]
+
+
+def test_reconnection_failure_logs_network_diagnostics_before_notifying(monkeypatch):
+    from infrastructure.kis import vendor_callbacks
+
+    diagnostic_attempts = []
+    notifications = []
+    monkeypatch.setattr(
+        vendor_callbacks,
+        "log_reconnection_network_diagnostics",
+        diagnostic_attempts.append,
+    )
+    monkeypatch.setattr(
+        vendor_callbacks,
+        "_notification_sender",
+        lambda message, **_kwargs: notifications.append(message),
+    )
+
+    vendor_callbacks._handle_websocket_event(
+        "reconnection_failure",
+        attempt_number=3,
+        error="opening handshake timed out",
+    )
+
+    assert diagnostic_attempts == [3]
+    assert notifications == [
+        "❌ <b>WebSocket Reconnection Failed</b>\n"
+        "Attempt 3 failed.\n"
+        "Error: opening handshake timed out"
+    ]
