@@ -76,3 +76,21 @@ def test_get_stock_investor_trading_builds_validated_query():
         get_stock_investor_trading(symbol="AAPL", access_token="token")
     with pytest.raises(ValueError, match="count"):
         get_stock_investor_trading(symbol="005930", count=101, access_token="token")
+
+
+def test_get_stock_program_trades_builds_query():
+    from infrastructure.toss.get_stock_trading_trends import get_stock_program_trades
+
+    captured = {}
+
+    def fake_urlopen(api_request, timeout):
+        captured["url"] = api_request.full_url
+        return _Response({"result": {"nextUntil": "2026-07-15", "records": []}})
+
+    assert get_stock_program_trades(
+        symbol="005930",
+        access_token="token",
+        base_url="https://example.test",
+        urlopen=fake_urlopen,
+    ) == {"nextUntil": "2026-07-15", "records": []}
+    assert captured["url"] == "https://example.test/api/v1/stocks/005930/program-trades"
