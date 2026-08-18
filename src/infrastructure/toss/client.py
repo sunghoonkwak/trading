@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import re
@@ -62,8 +63,8 @@ def request_json(
                 _log_response(group, action_name, status, headers, payload)
                 return payload
         except error.HTTPError as exc:
-            details = exc.read().decode("utf-8", errors="replace")
             headers = getattr(exc, "headers", {})
+            details = _decode_http_error_body(exc.read(), headers)
             rate_limiter.update_from_headers(group, headers)
             _log_response(group, action_name, exc.code, headers, details)
             if exc.code != 429 or attempt >= max_retries:
@@ -125,6 +126,20 @@ def _raise_invalid_success_response(
     if cause is None:
         raise RuntimeError(message)
     raise RuntimeError(message) from cause
+
+
+def _decode_http_error_body(raw_body: bytes, headers: Mapping[str, object]) -> str:
+    content_encoding = next(
+        (
+            str(value)
+            for key, value in headers.items()
+            if str(key).lower() == "content-encoding"
+        ),
+        "",
+    )
+    if content_encoding.lower() == "gzip":
+        raw_body = gzip.decompress(raw_body)
+    return raw_body.decode("utf-8", errors="replace")
 
 
 def _summarize_error_details(details: str, max_length: int = 300) -> str:

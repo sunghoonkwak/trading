@@ -1,3 +1,4 @@
+import gzip
 import io
 import json
 import sys
@@ -801,6 +802,47 @@ class TossRateLimitTest(unittest.TestCase):
         self.assertIn("403 ERROR", notifications[0])
         self.assertNotIn("<!DOCTYPE", notifications[0])
         self.assertNotIn("<HTML", notifications[0])
+
+    def test_request_json_decodes_gzip_http_failure(self):
+        from infrastructure.toss.client import request_json
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        notifications = []
+        manager = TossRateLimitManager(sleep_func=lambda _seconds: None)
+        error_body = gzip.compress(
+            json.dumps(
+                {
+                    "error": {
+                        "code": "insufficient-cash",
+                        "message": "Insufficient buying power.",
+                    }
+                }
+            ).encode("utf-8")
+        )
+
+        def fake_urlopen(api_request, timeout):
+            raise error.HTTPError(
+                api_request.full_url,
+                422,
+                "Unprocessable Content",
+                {"Content-Encoding": "gzip"},
+                io.BytesIO(error_body),
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "insufficient-cash"):
+            request_json(
+                request.Request("https://example.test/api/v1/orders", method="POST"),
+                group="ORDER",
+                action_name="create order",
+                timeout=10.0,
+                urlopen=fake_urlopen,
+                rate_limiter=manager,
+                notify_func=notifications.append,
+            )
+
+        self.assertEqual(len(notifications), 1)
+        self.assertIn("insufficient-cash", notifications[0])
+        self.assertIn("Insufficient buying power.", notifications[0])
 
     def test_request_json_notifies_on_transport_failure(self):
         from infrastructure.toss.client import request_json
