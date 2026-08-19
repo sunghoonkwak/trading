@@ -7,7 +7,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 
+from application.multi_broker_strategy_runtime import MultiBrokerStrategyExecutionRuntime
 from application.order_report_service import OrderManagementService, OrderReportService
+from application.strategy_broker import (
+    configured_strategy_broker_names,
+    scoped_strategy_config,
+)
 from application.strategy_execution import (
     StrategyExecutionDependencies,
     StrategyExecutionRuntime,
@@ -26,12 +31,16 @@ def test_strategy_run_service_delegates_each_use_case_to_injected_port():
     service = StrategyRunService(
         run_raoeo=lambda **kwargs: calls.append(("raoeo", kwargs)) or {"status": "skipped"},
         run_value_averaging=lambda **kwargs: calls.append(("va", kwargs)) or {"status": "skipped"},
-        run_rebalancing=lambda **kwargs: calls.append(("rebalancing", kwargs)) or {"status": "skipped"},
+        run_rebalancing=lambda **kwargs: (
+            calls.append(("rebalancing", kwargs)) or {"status": "skipped"}
+        ),
     )
 
     assert service.run_raoeo(execute=False) == {"status": "skipped"}
     assert service.run_value_averaging(execute=True) == {"status": "skipped"}
-    assert service.run_rebalancing(execute=False, orderable_cache_key="2026-07-11") == {"status": "skipped"}
+    assert service.run_rebalancing(execute=False, orderable_cache_key="2026-07-11") == {
+        "status": "skipped"
+    }
     assert calls == [
         ("raoeo", {"execute": False}),
         ("va", {"execute": True}),
@@ -51,6 +60,145 @@ def test_strategy_run_service_delegates_the_shared_strategy_suite():
         {"raoeo": {"execute": True}},
         {"va": {"execute": True}},
     )
+
+
+def test_strategy_config_exposes_enabled_broker_scopes():
+    config = {
+        "schema_version": 2,
+        "strategy_brokers": {
+            "toss": {
+                "enabled": True,
+                "cash_ticker": "TLTW",
+                "strategies": {"raoeo": {"enabled": True}},
+            },
+            "kis": {
+                "enabled": False,
+                "cash_ticker": None,
+                "strategies": {"raoeo": {"enabled": True}},
+            },
+        },
+    }
+
+    assert configured_strategy_broker_names(config) == ["toss"]
+    assert scoped_strategy_config(config, "toss") == {
+        "strategy_broker": "toss",
+        "cash_ticker": "TLTW",
+        "raoeo": {"enabled": True},
+    }
+
+    config["strategy_brokers"]["toss"]["enabled"] = False
+    assert scoped_strategy_config(config, "toss")["raoeo"]["enabled"] is False
+
+
+@pytest.mark.parametrize("brokers", [[], "toss", 1])
+def test_strategy_config_rejects_malformed_broker_collection(brokers):
+    config = {"schema_version": 2, "strategy_brokers": brokers}
+
+    with pytest.raises(ValueError, match="strategy_brokers must be an object"):
+        configured_strategy_broker_names(config)
+    with pytest.raises(ValueError, match="strategy_brokers must be an object"):
+        scoped_strategy_config(config, "toss")
+
+
+def test_multi_broker_runtime_runs_each_broker_suite():
+    calls = []
+
+    class Runtime:
+        def __init__(self, broker):
+            self.broker = broker
+
+        def run_suite(self, *, execute=False, context=None):
+            calls.append((self.broker, execute))
+            return (
+                {"status": "skipped", "orders": [], "pending_orders": []},
+                {"status": "disabled", "orders": [], "pending_orders": []},
+            )
+
+    runtime = MultiBrokerStrategyExecutionRuntime({"toss": Runtime("toss"), "kis": Runtime("kis")})
+
+    raoeo_report, va_report = runtime.run_suite(execute=True)
+
+    assert calls == [("toss", True), ("kis", True)]
+    assert set(raoeo_report["broker_reports"]) == {"toss", "kis"}
+    assert raoeo_report["broker_reports"]["toss"]["broker"] == "toss"
+    assert va_report["broker_reports"]["kis"]["broker"] == "kis"
+
+
+def test_multi_broker_runtime_requires_restart_when_broker_set_changes():
+    enabled_brokers = ["toss"]
+
+    class Runtime:
+        def run_raoeo(self, *, execute=False, **kwargs):
+            return {"status": "skipped", "orders": []}
+
+    runtime = MultiBrokerStrategyExecutionRuntime(
+        {"toss": Runtime()},
+        configured_broker_names=lambda: enabled_brokers,
+    )
+    runtime.run_raoeo()
+
+    enabled_brokers.append("kis")
+    with pytest.raises(RuntimeError, match="restart the trading runtime"):
+        runtime.run_raoeo()
+
+
+class _FundingRuntime:
+    def __init__(self, broker, required):
+        self.broker = broker
+        self.required = required
+        self.order = StrategyOrder("TLTW", OrderSide.SELL, 1, 30.0)
+        self.execute_calls = 0
+        self.saved = []
+
+    def prepare_cash_funding(self, _report):
+        return (
+            self.order if self.required else None,
+            {"required": self.required, "shortfall": 30.0 if self.required else 0.0},
+        )
+
+    def execute_cash_funding(self, _report):
+        self.execute_calls += 1
+        return {"order": self.order, "success": True}, {"required": True}
+
+    def save_cash_funding_result(self, today_str, result):
+        self.saved.append((today_str, result))
+        return [result]
+
+
+def test_multi_broker_cash_funding_handles_none_and_multiple_requirements():
+    toss = _FundingRuntime("toss", False)
+    kis = _FundingRuntime("kis", False)
+    runtime = MultiBrokerStrategyExecutionRuntime({"toss": toss, "kis": kis})
+    report = {"broker_reports": {"toss": {}, "kis": {}}}
+
+    order, info = runtime.prepare_cash_funding(report)
+    assert order is None
+    assert info["required"] is False
+
+    toss.required = True
+    kis.required = True
+    order, info = runtime.prepare_cash_funding(report)
+    assert order is None
+    assert info["required"] is True
+    assert "multiple brokers" in info["error"]
+    assert toss.execute_calls == kis.execute_calls == 0
+
+
+def test_multi_broker_cash_funding_routes_execute_and_save_to_one_broker():
+    toss = _FundingRuntime("toss", True)
+    kis = _FundingRuntime("kis", False)
+    runtime = MultiBrokerStrategyExecutionRuntime({"toss": toss, "kis": kis})
+    report = {"broker_reports": {"toss": {}, "kis": {}}}
+
+    result, info = runtime.execute_cash_funding(report)
+    assert result["broker"] == "toss"
+    assert info["broker"] == "toss"
+    assert toss.execute_calls == 1
+    assert kis.execute_calls == 0
+
+    runtime.save_cash_funding_result("2026-07-11", result)
+    assert toss.saved == [("2026-07-11", result)]
+    assert kis.saved == []
 
 
 def test_order_report_service_returns_channel_neutral_execution_result():
@@ -97,9 +245,7 @@ def test_order_report_service_returns_retry_status_and_pending_orders():
 
 def test_order_report_service_assigns_correlation_id_to_ambiguous_outcome():
     order = StrategyOrder("SOXL", OrderSide.BUY, 1, 10.0)
-    service = OrderReportService(
-        execute_order=lambda _order: (False, "[AMBIGUOUS] broker timeout")
-    )
+    service = OrderReportService(execute_order=lambda _order: (False, "[AMBIGUOUS] broker timeout"))
 
     result = service.execute(order)
 
@@ -249,13 +395,15 @@ def test_runtime_prepares_cash_funding_from_its_own_dependencies():
         get_market_status=lambda _date: {"is_market_open": True, "message": "open"},
     )
 
-    order, info = StrategyExecutionRuntime(dependencies).prepare_cash_funding({
-        "pending_orders": [buy_order],
-        "info": {
-            "holdings": {"BIL": {"qty": 20, "cur_price": 100.0}},
-            "current_prices": {"BIL": 100.0},
-        },
-    })
+    order, info = StrategyExecutionRuntime(dependencies).prepare_cash_funding(
+        {
+            "pending_orders": [buy_order],
+            "info": {
+                "holdings": {"BIL": {"qty": 20, "cur_price": 100.0}},
+                "current_prices": {"BIL": 100.0},
+            },
+        }
+    )
 
     assert info["required"] is True
     assert order.symbol == "BIL"
@@ -264,9 +412,10 @@ def test_runtime_prepares_cash_funding_from_its_own_dependencies():
 def test_market_data_service_uses_injected_portfolio_config_and_price_ports():
     requested = []
     service = StrategyMarketDataService(
-        load_portfolio=lambda *, force_refresh, scope: requested.append(
-            (force_refresh, scope)
-        ) or {"merged_data": {"TQQQ": {"cur_price": 100.0}}},
+        load_portfolio=lambda *, force_refresh, scope: (
+            requested.append((force_refresh, scope))
+            or {"merged_data": {"TQQQ": {"cur_price": 100.0}}}
+        ),
         load_strategy_config=lambda: {"raoeo": {"targets": {"TQQQ": {}, "SOXL": {}}}},
         fetch_prices=lambda tickers: {ticker: 10.0 for ticker in tickers},
         resolve_price=lambda _ticker, holding, _prices: holding.get("cur_price", 0.0),
@@ -300,9 +449,52 @@ def test_history_service_upserts_strategy_and_preserves_cash_funding_results():
 
     service.save_strategy("2026-07-11", "raoeo", {"orders": []})
 
-    assert saved == [[
-        {"date": "2026-07-11", "raoeo": {"orders": [], "cash_funding_results": ["sale"]}}
-    ]]
+    assert saved == [
+        [{"date": "2026-07-11", "raoeo": {"orders": [], "cash_funding_results": ["sale"]}}]
+    ]
+
+
+def test_history_service_reads_and_writes_only_one_broker_scope():
+    history = [
+        {
+            "date": "2026-07-11",
+            "brokers": {
+                "toss": {"raoeo": {"orders": ["toss-order"]}},
+                "kis": {"raoeo": {"orders": ["kis-order"]}},
+            },
+        }
+    ]
+    saved = []
+    service = StrategyHistoryService(
+        load=lambda: deepcopy(history),
+        save=lambda value: saved.append(value) or True,
+        broker_name="toss",
+    )
+
+    assert service.load_history() == [
+        {
+            "date": "2026-07-11",
+            "raoeo": {"orders": ["toss-order"]},
+        }
+    ]
+
+    service.save_strategy("2026-07-11", "raoeo", {"orders": ["replacement"]})
+
+    assert saved[0][0]["brokers"]["toss"]["raoeo"] == {"orders": ["replacement"]}
+    assert saved[0][0]["brokers"]["kis"]["raoeo"] == {"orders": ["kis-order"]}
+
+
+def test_broker_history_rejects_unmigrated_flat_strategy_entries():
+    service = StrategyHistoryService(
+        load=lambda: [
+            {"date": "2026-07-11", "raoeo": {"orders": ["legacy-order"]}}
+        ],
+        save=lambda _value: True,
+        broker_name="toss",
+    )
+
+    with pytest.raises(ValueError, match="legacy flat strategy entries"):
+        service.load_history()
 
 
 def test_history_service_rejects_a_failed_strategy_save():
@@ -315,15 +507,15 @@ def test_history_service_rejects_a_failed_strategy_save():
 def test_history_service_replaces_cash_funding_intent_with_outcome():
     saved = []
     service = StrategyHistoryService(
-        load=lambda: [{
-            "date": "2026-07-11",
-            "raoeo": {
-                "orders": [],
-                "cash_funding_results": [
-                    {"correlation_id": "funding-1", "success": False}
-                ],
-            },
-        }],
+        load=lambda: [
+            {
+                "date": "2026-07-11",
+                "raoeo": {
+                    "orders": [],
+                    "cash_funding_results": [{"correlation_id": "funding-1", "success": False}],
+                },
+            }
+        ],
         save=lambda history: saved.append(history) or True,
     )
 

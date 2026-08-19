@@ -11,6 +11,17 @@ from collections.abc import Callable
 from application.strategy_run_service import StrategyRunService
 
 
+def _has_api_timeout(report: dict) -> bool:
+    """Return whether an aggregate or broker report contains an API timeout."""
+    if report.get("error") == "API Timeout":
+        return True
+    broker_reports = report.get("broker_reports")
+    return isinstance(broker_reports, dict) and any(
+        isinstance(child, dict) and _has_api_timeout(child)
+        for child in broker_reports.values()
+    )
+
+
 class SchedulerOrderRunner:
     """Factory-owned scheduled strategy jobs with explicit collaborators."""
 
@@ -34,7 +45,7 @@ class SchedulerOrderRunner:
             raoeo_res, va_res = self._strategy_run_service.run_suite(execute=True)
             raoeo_err = raoeo_res.get("error")
             va_err = va_res.get("error")
-            if raoeo_err == "API Timeout" or va_err == "API Timeout":
+            if _has_api_timeout(raoeo_res) or _has_api_timeout(va_res):
                 self._notify(
                     "⚠️ [네트워크 타임아웃] KIS API 무응답 (Daily Report)\n"
                     f"RAOEO: {raoeo_err}, VA: {va_err}"

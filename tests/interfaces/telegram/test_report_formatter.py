@@ -99,6 +99,27 @@ def test_strategy_report_formats_funding_error_and_strategy_errors():
     assert "VA unavailable" in report
 
 
+def test_strategy_report_separates_broker_reports():
+    report = format_strategy_report(
+        {
+            "broker_reports": {
+                "toss": {"status": "skipped", "orders": []},
+                "kis": {"status": "skipped", "orders": []},
+            }
+        },
+        {
+            "broker_reports": {
+                "toss": {"status": "disabled", "orders": []},
+                "kis": {"status": "disabled", "orders": []},
+            }
+        },
+    )
+
+    assert "토스" in report
+    assert "한국투자증권" in report
+    assert report.count("RAOEO") == 2
+
+
 def test_strategy_report_formats_value_averaging_contexts_and_order_types():
     loc_order = _order("SOXL", OrderSide.BUY, 4, 12)
     report = format_strategy_report(
@@ -142,6 +163,21 @@ def test_rebalancing_report_handles_error_and_disabled_status():
     assert "⚪ Disabled" in format_rebalancing_report(
         {"status": StrategyStatus.DISABLED},
     )
+
+
+def test_rebalancing_report_separates_broker_reports():
+    report = format_rebalancing_report(
+        {
+            "broker_reports": {
+                "toss": {"status": "disabled"},
+                "kis": {"status": "skipped", "orders": []},
+            }
+        }
+    )
+
+    assert "토스" in report
+    assert "한국투자증권" in report
+    assert report.count("Rebalancing Report") == 2
 
 
 def test_rebalancing_report_formats_assets_orders_and_results():

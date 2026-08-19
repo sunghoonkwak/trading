@@ -22,9 +22,7 @@ class CredentialsTest(unittest.TestCase):
         (config_root / "password.txt").write_text("test-password\n", encoding="utf-8")
 
         fernet = Fernet(generate_key_from_password("test-password"))
-        encrypted = fernet.encrypt(
-            b"kis-key,kis-secret,hts-id,toss-client-id,toss-client-secret"
-        )
+        encrypted = fernet.encrypt(b"kis-key,kis-secret,hts-id,toss-client-id,toss-client-secret")
         (config_root / "credentials.enc").write_bytes(encrypted)
 
         credentials = load_credentials(config_root=config_root)
@@ -45,9 +43,7 @@ class CredentialsTest(unittest.TestCase):
         (config_root / "password.txt").write_text("test-password\n", encoding="utf-8")
 
         fernet = Fernet(generate_key_from_password("test-password"))
-        (config_root / "credentials.enc").write_bytes(
-            fernet.encrypt(b"kis-key,kis-secret,hts-id")
-        )
+        (config_root / "credentials.enc").write_bytes(fernet.encrypt(b"kis-key,kis-secret,hts-id"))
 
         credentials = load_credentials(config_root=config_root)
 
@@ -106,7 +102,7 @@ def _stock_config():
 
 
 def _strategy_config():
-    return {
+    strategy = {
         "cash_ticker": "TLTW",
         "raoeo": {
             "enabled": True,
@@ -152,11 +148,26 @@ def _strategy_config():
             },
         },
     }
+    return {
+        "schema_version": 2,
+        "strategy_brokers": {
+            "toss": {
+                "enabled": True,
+                "cash_ticker": strategy.pop("cash_ticker"),
+                "strategies": strategy,
+            }
+        },
+    }
+
+
+def _toss_strategy(config):
+    return config["strategy_brokers"]["toss"]["strategies"]
 
 
 def test_reports_unknown_enabled_raoeo_ticker():
     config = _strategy_config()
-    config["raoeo"]["targets"]["MISSING"] = config["raoeo"]["targets"].pop("SOXL")
+    raoeo = _toss_strategy(config)["raoeo"]
+    raoeo["targets"]["MISSING"] = raoeo["targets"].pop("SOXL")
 
     errors = validate_config.validate_strategy_config(config, _stock_config())
 
@@ -165,7 +176,7 @@ def test_reports_unknown_enabled_raoeo_ticker():
 
 def test_reports_non_positive_seed_and_duration():
     config = _strategy_config()
-    target = config["raoeo"]["targets"]["SOXL"]
+    target = _toss_strategy(config)["raoeo"]["targets"]["SOXL"]
     target["seed"] = 0
     target["duration"] = -1
 
@@ -177,7 +188,7 @@ def test_reports_non_positive_seed_and_duration():
 
 def test_reports_thresholds_that_are_not_ascending():
     config = _strategy_config()
-    phases = config["raoeo"]["targets"]["SOXL"]["phase"]
+    phases = _toss_strategy(config)["raoeo"]["targets"]["SOXL"]["phase"]
     phases[0]["threshold"] = 0.3
     phases[1]["threshold"] = 0.2
 
@@ -188,7 +199,7 @@ def test_reports_thresholds_that_are_not_ascending():
 
 def test_reports_invalid_buy_sell_ratio_and_profit():
     config = _strategy_config()
-    phase = config["raoeo"]["targets"]["SOXL"]["phase"][0]
+    phase = _toss_strategy(config)["raoeo"]["targets"]["SOXL"]["phase"][0]
     phase["buy"][0]["ratio"] = 2.5
     phase["sell"][0]["ratio"] = -0.1
     phase["sell"][1]["profit"] = 0.8
@@ -202,7 +213,7 @@ def test_reports_invalid_buy_sell_ratio_and_profit():
 
 def test_reports_invalid_target_buy_sell_switches():
     config = _strategy_config()
-    target = config["raoeo"]["targets"]["SOXL"]
+    target = _toss_strategy(config)["raoeo"]["targets"]["SOXL"]
     target["enabled"] = {"buy": "false", "sell": 0}
 
     errors = validate_config.validate_strategy_config(config, _stock_config())
@@ -213,7 +224,7 @@ def test_reports_invalid_target_buy_sell_switches():
 
 def test_all_disabled_target_skips_required_raoeo_configuration():
     config = _strategy_config()
-    config["raoeo"]["targets"]["SOXL"] = {
+    _toss_strategy(config)["raoeo"]["targets"]["SOXL"] = {
         "enabled": {"buy": False, "sell": False},
     }
 
@@ -222,7 +233,7 @@ def test_all_disabled_target_skips_required_raoeo_configuration():
 
 def test_cli_returns_failure_for_invalid_config(tmp_path, capsys):
     config = _strategy_config()
-    config["raoeo"]["targets"]["SOXL"]["seed"] = 0
+    _toss_strategy(config)["raoeo"]["targets"]["SOXL"]["seed"] = 0
     config_path = tmp_path / "strategy_config.json"
     stock_path = tmp_path / "stock_configuration.json"
     _write_json(config_path, config)
@@ -279,12 +290,17 @@ def web_dependencies(monkeypatch):
             order_service=OrderManagementService(
                 sync_open_orders=lambda: web_server.order_admin.sync_open_orders(),
                 fetch_open_orders=lambda: web_server.order_admin.fetch_open_orders(),
-                execute_manage_action=lambda *args: web_server.order_admin.execute_manage_action(*args),
+                execute_manage_action=lambda *args: web_server.order_admin.execute_manage_action(
+                    *args
+                ),
             ),
             run_portfolio_report=lambda _reader: None,
             run_order_report=lambda: None,
-            env_flag=lambda name, default=False: os.environ.get(name, "").lower()
-            in {"1", "true", "yes", "on"} if name in os.environ else default,
+            env_flag=lambda name, default=False: (
+                os.environ.get(name, "").lower() in {"1", "true", "yes", "on"}
+                if name in os.environ
+                else default
+            ),
         )
     )
     with web_server.bind_web_runtime(application):
@@ -343,13 +359,15 @@ def test_cancel_order_sync_matches_toss_order_id(monkeypatch):
 
     def fake_fetch_open_orders():
         return (
-            pd.DataFrame([
-                {
-                    "_market": "TOSS",
-                    "orderId": "toss-order-1",
-                    "symbol": "QQQM",
-                }
-            ]),
+            pd.DataFrame(
+                [
+                    {
+                        "_market": "TOSS",
+                        "orderId": "toss-order-1",
+                        "symbol": "QQQM",
+                    }
+                ]
+            ),
             0,
             0,
             1,
@@ -503,6 +521,48 @@ def _load_main(monkeypatch):
     assert spec.loader is not None
     spec.loader.exec_module(module)
     return module
+
+
+def test_strategy_runtime_composes_broker_scoped_v2_dependencies(monkeypatch):
+    main = _load_main(monkeypatch)
+    from infrastructure import config as config_module
+
+    strategy_config = {
+        "schema_version": 2,
+        "strategy_brokers": {
+            "toss": {
+                "enabled": True,
+                "cash_ticker": "TLTW",
+                "strategies": {"raoeo": {"enabled": False, "account": "toss"}},
+            },
+            "kis": {
+                "enabled": True,
+                "cash_ticker": None,
+                "strategies": {"raoeo": {"enabled": False, "account": "kis"}},
+            },
+        },
+    }
+
+    monkeypatch.setattr(
+        config_module,
+        "load_json",
+        lambda config_file, **_kwargs: (
+            strategy_config
+            if config_file == config_module.ConfigFile.STRATEGY_CONFIG
+            else []
+        ),
+    )
+
+    system = main.TradingSystem()
+    system._configure_strategy_execution_service()
+
+    children = system._strategy_runtime._runtimes
+    assert set(children) == {"toss", "kis"}
+    for broker, child in children.items():
+        dependencies = child.dependencies
+        assert dependencies.history_broker_name == broker
+        assert dependencies.strategy_broker_name() == broker
+        assert dependencies.load_strategy_config()["raoeo"]["account"] == broker
 
 
 class _Response:
@@ -770,7 +830,9 @@ def test_runtime_on_failure_keeps_process_alive_and_off(monkeypatch):
     monkeypatch.setattr(system, "initialize_toss", lambda: calls.append("toss") or True)
     monkeypatch.setattr(system, "start_scheduler", lambda: calls.append("scheduler"))
     monkeypatch.setattr(system, "start_web_server", lambda: calls.append("web"))
-    monkeypatch.setattr(system, "_notify_startup_failure", lambda component: notifications.append(component))
+    monkeypatch.setattr(
+        system, "_notify_startup_failure", lambda component: notifications.append(component)
+    )
 
     result = system.start_trading_runtime()
 

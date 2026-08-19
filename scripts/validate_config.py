@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Validate trading strategy configuration before starting Docker runtime."""
+
 import argparse
 import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = Path.home() / "KIS_config" / "strategy_config.json"
@@ -13,6 +13,7 @@ DEFAULT_STOCKS_PATH = REPO_ROOT / "src" / "infrastructure" / "stock_configuratio
 
 ALLOWED_BUY_TYPES = {"normal", "average", "filling"}
 ALLOWED_SELL_TYPES = {"LOC", "Limit"}
+ALLOWED_BROKERS = {"kis", "toss"}
 
 
 def _load_json(path: Path) -> Dict[str, Any]:
@@ -214,20 +215,64 @@ def validate_strategy_config(
     errors: List[str] = []
     registered = _registered_tickers(stock_config)
 
+    brokers = strategy_config.get("strategy_brokers")
+    if brokers is None:
+        _validate_broker_strategy(errors, strategy_config, registered)
+        return errors
+    if strategy_config.get("schema_version") != 2:
+        errors.append("schema_version must be 2")
+    if not isinstance(brokers, dict) or not brokers:
+        errors.append("strategy_brokers must be a non-empty object")
+        return errors
+
+    enabled_count = 0
+    for broker_name, broker_config in brokers.items():
+        if broker_name not in ALLOWED_BROKERS:
+            errors.append(
+                f"strategy_brokers.{broker_name} must be one of {sorted(ALLOWED_BROKERS)}"
+            )
+        if not isinstance(broker_config, dict):
+            errors.append(f"strategy_brokers.{broker_name} must be an object")
+            continue
+        if not isinstance(broker_config.get("enabled"), bool):
+            errors.append(f"strategy_brokers.{broker_name}.enabled must be a boolean")
+            continue
+        if not broker_config["enabled"]:
+            continue
+        enabled_count += 1
+        strategies = broker_config.get("strategies")
+        if not isinstance(strategies, dict):
+            errors.append(f"strategy_brokers.{broker_name}.strategies must be an object")
+            continue
+        scoped = {"cash_ticker": broker_config.get("cash_ticker"), **strategies}
+        _validate_broker_strategy(errors, scoped, registered)
+
+    if enabled_count == 0:
+        errors.append("strategy_brokers must contain at least one enabled broker")
+    return errors
+
+
+def _validate_broker_strategy(
+    errors: List[str],
+    strategy_config: Dict[str, Any],
+    registered: Set[str],
+) -> None:
+
     cash_ticker = strategy_config.get("cash_ticker")
     if cash_ticker and str(cash_ticker) not in registered:
         errors.append(f"cash_ticker {cash_ticker} is not registered in stock_configuration.json")
 
     raoeo = strategy_config.get("raoeo", {})
     if not isinstance(raoeo, dict):
-        return ["raoeo must be an object"]
+        errors.append("raoeo must be an object")
+        return
     if not raoeo.get("enabled", False):
-        return errors
+        return
 
     targets = raoeo.get("targets", {})
     if not isinstance(targets, dict) or not targets:
         errors.append("raoeo.targets must be a non-empty object when raoeo is enabled")
-        return errors
+        return
 
     for ticker, target in targets.items():
         if not isinstance(target, dict):
@@ -240,10 +285,22 @@ def validate_strategy_config(
             continue
         _validate_raoeo_target(errors, str(ticker), target, registered)
 
-    return errors
-
 
 def _enabled_raoeo_targets(strategy_config: Dict[str, Any]) -> List[str]:
+    brokers = strategy_config.get("strategy_brokers")
+    if isinstance(brokers, dict):
+        targets = []
+        for broker_name, broker_config in brokers.items():
+            if not isinstance(broker_config, dict) or not broker_config.get("enabled"):
+                continue
+            strategies = broker_config.get("strategies", {})
+            if not isinstance(strategies, dict):
+                continue
+            targets.extend(
+                f"{broker_name}:{ticker}" for ticker in _enabled_raoeo_targets(strategies)
+            )
+        return targets
+
     raoeo = strategy_config.get("raoeo", {})
     if not isinstance(raoeo, dict) or not raoeo.get("enabled", False):
         return []

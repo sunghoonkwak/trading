@@ -105,20 +105,60 @@ class StrategyHistoryService:
         *,
         load: Callable[[], list[dict[str, Any]]],
         save: Callable[[list[dict[str, Any]]], bool],
+        broker_name: str | None = None,
     ) -> None:
         self._load = load
         self._save = save
+        self._broker_name = broker_name
 
-    def load_history(self) -> list[dict[str, Any]]:
-        """Load the established list-shaped history document."""
+    def _load_document(self) -> list[dict[str, Any]]:
         history = self._load()
         if not isinstance(history, list):
             raise ValueError("strategy_history.json must contain a list.")
+        if self._broker_name is not None:
+            legacy_entries = [
+                entry.get("date")
+                for entry in history
+                if isinstance(entry, dict)
+                and any(key in entry for key in ("raoeo", "va", "rebalancing"))
+            ]
+            if legacy_entries:
+                raise ValueError(
+                    "strategy_history.json contains legacy flat strategy entries; "
+                    "migrate them under brokers before using strategy_brokers"
+                )
         return history
+
+    def _strategy_container(self, entry: dict[str, Any]) -> dict[str, Any]:
+        if self._broker_name is None:
+            return entry
+        brokers = entry.setdefault("brokers", {})
+        if not isinstance(brokers, dict):
+            raise ValueError("strategy history brokers must be an object.")
+        broker_history = brokers.setdefault(self._broker_name, {})
+        if not isinstance(broker_history, dict):
+            raise ValueError(f"strategy history for {self._broker_name} must be an object.")
+        return broker_history
+
+    def load_history(self) -> list[dict[str, Any]]:
+        """Load the established list-shaped history document."""
+        history = self._load_document()
+        if self._broker_name is None:
+            return history
+        scoped = []
+        for entry in history:
+            if not isinstance(entry, dict):
+                continue
+            brokers = entry.get("brokers", {})
+            broker_history = brokers.get(self._broker_name, {}) if isinstance(brokers, dict) else {}
+            if not isinstance(broker_history, dict):
+                raise ValueError(f"strategy history for {self._broker_name} must be an object.")
+            scoped.append({"date": entry.get("date"), **broker_history})
+        return scoped
 
     def clear_date(self, target_date: str) -> dict[str, Any]:
         """Remove one date's complete strategy history entry."""
-        history = self.load_history()
+        history = self._load_document()
         updated = [
             entry
             for entry in history
@@ -136,7 +176,7 @@ class StrategyHistoryService:
         strategy_data: dict[str, Any],
     ) -> None:
         """Upsert one strategy result and retain the newest 200 dates."""
-        history = self.load_history()
+        history = self._load_document()
         entry = next(
             (item for item in history if isinstance(item, dict) and item.get("date") == date),
             None,
@@ -144,10 +184,11 @@ class StrategyHistoryService:
         if entry is None:
             entry = {"date": date}
             history.insert(0, entry)
-        previous = entry.get(strategy_key, {})
+        strategy_container = self._strategy_container(entry)
+        previous = strategy_container.get(strategy_key, {})
         if strategy_key == "raoeo" and previous.get("cash_funding_results"):
             strategy_data.setdefault("cash_funding_results", previous["cash_funding_results"])
-        entry[strategy_key] = strategy_data
+        strategy_container[strategy_key] = strategy_data
         if not self._save(history[:200]):
             raise StrategyHistoryPersistenceError("Failed to save strategy history.")
 
@@ -157,7 +198,7 @@ class StrategyHistoryService:
         record: dict[str, Any],
     ) -> list[dict[str, Any]]:
         """Upsert a manual RAOEO cash-funding result by correlation ID."""
-        history = self.load_history()
+        history = self._load_document()
         entry = next(
             (item for item in history if isinstance(item, dict) and item.get("date") == date),
             None,
@@ -165,7 +206,8 @@ class StrategyHistoryService:
         if entry is None:
             entry = {"date": date}
             history.insert(0, entry)
-        raoeo_data = entry.setdefault("raoeo", {"orders": []})
+        strategy_container = self._strategy_container(entry)
+        raoeo_data = strategy_container.setdefault("raoeo", {"orders": []})
         results = raoeo_data.setdefault("cash_funding_results", [])
         correlation_id = record.get("correlation_id")
         existing = next(

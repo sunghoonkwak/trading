@@ -131,7 +131,14 @@ class TradingSystem:
         if self._strategy_runtime is not None:
             return
 
-        from application.strategy_broker import StrategyBrokerService
+        from application.multi_broker_strategy_runtime import (
+            MultiBrokerStrategyExecutionRuntime,
+        )
+        from application.strategy_broker import (
+            StrategyBrokerService,
+            configured_strategy_broker_names,
+            scoped_strategy_config,
+        )
         from application.strategy_execution import (
             StrategyExecutionDependencies,
             StrategyExecutionRuntime,
@@ -141,20 +148,24 @@ class TradingSystem:
         from infrastructure.kis import broker as kis_broker
         from infrastructure.toss import broker as toss_broker
 
-        strategy_broker = StrategyBrokerService(
-            load_strategy_config=lambda: load_json(
-                ConfigFile.STRATEGY_CONFIG, default={}
-            ),
-            kis_orderable_usd=kis_broker.get_orderable_usd,
-            toss_orderable_usd=toss_broker.get_orderable_usd,
-            kis_place_order=kis_broker.place_overseas_order,
-            toss_place_order=toss_broker.place_order,
-        )
+        def load_strategy_config():
+            return load_json(ConfigFile.STRATEGY_CONFIG, default={})
 
-        dependencies = StrategyExecutionDependencies(
-                load_strategy_config=lambda: load_json(
-                    ConfigFile.STRATEGY_CONFIG, default={}
-                ),
+        runtimes = {}
+        for broker_name in configured_strategy_broker_names(load_strategy_config()):
+            load_broker_config = lambda name=broker_name: scoped_strategy_config(
+                load_strategy_config(), name
+            )
+            strategy_broker = StrategyBrokerService(
+                load_strategy_config=load_broker_config,
+                broker_name=broker_name,
+                kis_orderable_usd=kis_broker.get_orderable_usd,
+                toss_orderable_usd=toss_broker.get_orderable_usd,
+                kis_place_order=kis_broker.place_overseas_order,
+                toss_place_order=toss_broker.place_order,
+            )
+            dependencies = StrategyExecutionDependencies(
+                load_strategy_config=load_broker_config,
                 load_history=lambda: load_json(
                     ConfigFile.STRATEGY_HISTORY, default=[], strict=True
                 ),
@@ -165,8 +176,15 @@ class TradingSystem:
                 execute_order=strategy_broker.place_order,
                 portfolio_reader_factory=self._build_portfolio_service,
                 get_market_status=market_signals.get_us_market_status,
+                history_broker_name=broker_name,
+            )
+            runtimes[broker_name] = StrategyExecutionRuntime(dependencies)
+        self._strategy_runtime = MultiBrokerStrategyExecutionRuntime(
+            runtimes,
+            configured_broker_names=lambda: configured_strategy_broker_names(
+                load_strategy_config()
+            ),
         )
-        self._strategy_runtime = StrategyExecutionRuntime(dependencies)
 
     def initialize_telegram(self):
         """Initializes the Telegram bot thread."""
@@ -545,6 +563,7 @@ class TradingSystem:
             DEFAULT_USD_KRW_EXCHANGE_RATE,
             DEFAULT_WEB_PORT,
         )
+
         try:
             from application.order_report_service import OrderManagementService
             from infrastructure import market_signals, order_admin

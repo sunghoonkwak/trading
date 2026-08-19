@@ -6,8 +6,9 @@ cases.
 
 - `format_strategy_report()` renders RAOEO and Value Averaging status, market
   state, orders, execution results, and optional RAOEO cash-funding context.
+  Multi-broker reports are separated under Toss and KIS account headings.
 - `format_rebalancing_report()` renders rebalancing state, allocation details,
-  and execution results.
+  and execution results. Multi-broker results use the same account headings.
 - `StrategyStatus` values are mapped to user-facing emoji and messages at this
   transport boundary.
 

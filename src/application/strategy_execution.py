@@ -73,6 +73,7 @@ class StrategyExecutionDependencies:
     portfolio_reader_factory: Callable[[], Any]
     get_market_status: Callable[[str], Dict[str, Any]]
     orderable_usd_cache: Dict[str, float] = field(default_factory=dict)
+    history_broker_name: str | None = None
 
 
 class StrategyExecutionRuntime:
@@ -102,10 +103,7 @@ class StrategyExecutionRuntime:
         return DurableOrderSubmissionService(self.order_report_service())
 
     def history_service(self) -> StrategyHistoryService:
-        return StrategyHistoryService(
-            load=self.dependencies.load_history,
-            save=self.dependencies.save_history,
-        )
+        return _history_service_for(self.dependencies)
 
     def strategy_run_service(self) -> StrategyRunService:
         """Expose this runtime's execution entry points without global lookup."""
@@ -296,6 +294,16 @@ def _legacy_runtime() -> StrategyExecutionRuntime:
     """Adapt legacy module entry points to the instance-owned runtime."""
     return StrategyExecutionRuntime(
         replace(_require_dependencies(), load_history=_load_history)
+    )
+
+
+def _history_service_for(
+    dependencies: StrategyExecutionDependencies,
+) -> StrategyHistoryService:
+    return StrategyHistoryService(
+        load=dependencies.load_history,
+        save=dependencies.save_history,
+        broker_name=dependencies.history_broker_name,
     )
 
 
@@ -804,10 +812,7 @@ def _run_raoeo_strategy(
     Run RAOEO strategy with unified 6-step flow.
     """
     today_str = datetime.now(TZ_ET).strftime("%Y-%m-%d")
-    history_service = StrategyHistoryService(
-        load=dependencies.load_history,
-        save=dependencies.save_history,
-    )
+    history_service = _history_service_for(dependencies)
     order_report_service = OrderReportService(
         execute_order=dependencies.execute_order,
         sleep=time.sleep,
@@ -954,10 +959,7 @@ def _run_va_strategy(
     Run Value Averaging strategy with unified 6-step flow.
     """
     today_str = datetime.now(TZ_ET).strftime("%Y-%m-%d")
-    history_service = history_service or StrategyHistoryService(
-        load=dependencies.load_history,
-        save=dependencies.save_history,
-    )
+    history_service = history_service or _history_service_for(dependencies)
     order_report_service = OrderReportService(
         execute_order=dependencies.execute_order,
         sleep=time.sleep,
@@ -1121,10 +1123,7 @@ def _run_rebalancing_strategy(
     Run Rebalancing strategy with unified 6-step flow.
     """
     today_str = datetime.now(TZ_ET).strftime("%Y-%m-%d")
-    history_service = history_service or StrategyHistoryService(
-        load=dependencies.load_history,
-        save=dependencies.save_history,
-    )
+    history_service = history_service or _history_service_for(dependencies)
     order_report_service = OrderReportService(
         execute_order=dependencies.execute_order,
         sleep=time.sleep,

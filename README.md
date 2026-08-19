@@ -259,7 +259,8 @@ Telegram 봇은 시작 시 polling 방식으로 실행되며 `~/KIS_config/teleg
 
 ### RAOEO
 
-`strategy_config.json`의 `raoeo.targets`에 정의된 종목별 phase 배열을 따라
+`strategy_config.json`의
+`strategy_brokers.<broker>.strategies.raoeo.targets`에 정의된 종목별 phase 배열을 따라
 매수/매도 주문을 계산합니다. `normal`, `average`, `filling` 매수 타입과
 `LOC`, `Limit` 매도 타입을 조합할 수 있습니다.
 
@@ -267,7 +268,8 @@ Telegram 봇은 시작 시 polling 방식으로 실행되며 `~/KIS_config/teleg
 `"buy": false` 또는 `"sell": false`를 설정합니다. 이 값은 모든 phase에
 적용되며, 생략하면 둘 다 `true`입니다.
 
-`cash_ticker`가 설정되어 있고 매수 예산이 부족하면 보유 중인 현금성 ETF를
+broker 범위에 `cash_ticker`가 설정되어 있고 매수 예산이 부족하면 해당
+계좌가 보유한 현금성 ETF를
 먼저 매도하는 주문을 생성합니다. 매도 수량은 실제 보유 수량으로 제한됩니다.
 
 ### Value Averaging
@@ -286,8 +288,8 @@ RAOEO 등 다른 전략에 필요한 예약 현금을 고려해 주문 규모를
 조회하고 병합해 사용합니다. `scope="all"`은 전체 자산 확인용으로
 KIS/GSheet/Toss를 통합하며, Toss API 실패 시 Google Sheets의 `토스`
 계정 데이터를 fallback으로 유지합니다. 전략 실행은 `strategy_config.json`의
-`strategy_broker` 값에 따라 `kis` 또는 `toss` scope만 조회해 주문 판단에
-불필요한 원천을 섞지 않습니다.
+활성 `strategy_brokers`를 순차 실행하며 각 실행은 자신의 `kis` 또는 `toss`
+scope만 조회해 주문 판단에 불필요한 원천을 섞지 않습니다.
 
 가격 데이터는 우선 WebSocket 기반 `state.market_state` 캐시와 보유 잔고의
 `cur_price`를 사용하고, 필요한 종목은 Toss 다건 현재가 조회 후 누락분만

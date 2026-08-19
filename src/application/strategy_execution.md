@@ -19,8 +19,8 @@
    - 현재가는 보유 잔고의 `cur_price`를 먼저 사용하고, 없는 종목만 Toss
      다건 현재가 API로 조회합니다. Toss에서 누락되거나 실패한 종목만 KIS
      단건 가격 조회로 보완합니다.
-   - 전략 포트폴리오는 `strategy_config.json`의 `strategy_broker`가
-     가리키는 계좌 scope만 사용합니다.
+   - 전략 포트폴리오는 각 `strategy_brokers` 항목의 broker scope만 사용하며,
+     Toss와 KIS 잔고/평단가를 서로 섞지 않습니다.
    - `StrategyRunContext`는 RAOEO/VA 같은 한 실행 묶음 안에서 포트폴리오와
      가격 스냅샷을 공유합니다. Telegram과 scheduler 모두 이 공통 경로를
      사용합니다.
@@ -28,7 +28,8 @@
      import하지 않고 앱 소유 broker facade 뒤에서 호출합니다.
 
 4. **Unified History Management (통합 히스토리 관리)**:
-   - `strategy_history.json` 파일 하나에 모든 전략의 실행 결과를 날짜별로 통합 저장합니다.
+   - `strategy_history.json` 파일 하나에 실행 결과를 날짜 및
+     `brokers.<broker>`별로 분리해 저장합니다.
    - 실제 주문 전에는 correlation ID를 포함한 `ambiguous` 제출 의도를 먼저
      원자적으로 저장합니다. 의도 저장 또는 결과 저장에 실패하면 자동 재주문을
      중단하고, 다음 실행은 브로커 조정 전까지 해당 주문을 재시도하지 않습니다.
@@ -52,8 +53,8 @@
 ## Key Functions (주요 함수)
 
 ### `StrategyExecutionRuntime`
-`src/main.py`가 `StrategyExecutionDependencies`를 조립해 하나의 runtime
-인스턴스를 만듭니다. Telegram과 scheduler에는 이 인스턴스의
+`src/main.py`가 broker마다 `StrategyExecutionDependencies`와 runtime을 만들고
+`MultiBrokerStrategyExecutionRuntime`으로 묶습니다. Telegram과 scheduler에는 이 상위 runtime의
 `strategy_run_service()`, `prepare_cash_funding()`, `execute_cash_funding()`,
 `save_cash_funding_result()`, `clear_history()`만 주입됩니다. application과
 interface는 broker/configuration adapter를 직접 구성하지 않습니다.
@@ -123,8 +124,8 @@ RAOEO와 Value Averaging을 같은 `StrategyRunContext`로 실행하여 포트�
 
 ## Configuration (`strategy_config.json`)
 
-`strategy_broker`로 전략 실행 계좌를 선택하고, 각 전략 섹션
-(`raoeo`, `value_averaging`, `rebalancing`)의 `enabled` 필드를 확인하여
+`strategy_brokers` 아래에서 broker별 `cash_ticker`와 `strategies`를 정의합니다.
+활성 broker는 각각 독립적으로 실행되며 각 전략 섹션의 `enabled` 필드로
 실행 여부를 결정합니다.
 RAOEO와 Value Averaging은 활성화된 target이 하나도 없으면 history 조회나
 market data 조회 없이 `disabled` 상태로 종료합니다.
@@ -133,11 +134,19 @@ Value Averaging은 오늘 history가 있으면 `orders`가 비어 있어도 저�
 
 ```json
 {
-  "strategy_broker": "kis",
-  "raoeo": {
-    "enabled": true, // 전략 전체 활성화 여부
-    "targets": {
-      "SOXL": { "enabled": true } // 개별 종목 활성화 여부
+  "schema_version": 2,
+  "strategy_brokers": {
+    "toss": {
+      "enabled": true,
+      "cash_ticker": "TLTW",
+      "strategies": {
+        "raoeo": {
+          "enabled": true,
+          "targets": {
+            "SOXL": { "enabled": { "buy": false, "sell": true } }
+          }
+        }
+      }
     }
   }
 }

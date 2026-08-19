@@ -32,6 +32,36 @@ def test_daily_order_report_runs_strategy_suite_once():
     ]
 
 
+def test_daily_order_report_warns_for_broker_scoped_api_timeout():
+    from interfaces.scheduler import order_runner as scheduler_order
+
+    class Service:
+        def run_suite(self, *, execute):
+            assert execute is True
+            return (
+                {
+                    "error": "kis: API Timeout",
+                    "broker_reports": {
+                        "toss": {"status": "skipped"},
+                        "kis": {"status": "error", "error": "API Timeout"},
+                    },
+                },
+                {"status": "skipped", "error": None},
+            )
+
+    notifications = []
+    scheduler_order.SchedulerOrderRunner(
+        strategy_run_service=Service(),
+        notify=notifications.append,
+        format_strategy_report=lambda *_args: "strategy report",
+        format_rebalancing_report=lambda _report: "rebalancing",
+    ).run_daily_order_report()
+
+    assert len(notifications) == 2
+    assert "네트워크 타임아웃" in notifications[0]
+    assert notifications[1].endswith("strategy report")
+
+
 def test_scheduler_rebalancing_uses_application_facade_with_cache_key(monkeypatch):
     from interfaces.scheduler import order_runner as scheduler_order
 

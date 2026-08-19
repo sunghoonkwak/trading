@@ -10,6 +10,8 @@ from typing import Dict, List
 from domain.strategy.base import StrategyOrder, StrategyStatus
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
 
+_BROKER_ACCOUNT_NAMES = {"kis": "한국투자증권", "toss": "토스"}
+
 
 def _format_market_status_line(report: Dict) -> str:
     """Format market status warning line if market is not open."""
@@ -89,7 +91,7 @@ def _get_status_display(report: Dict) -> str:
     return status_map.get(status, f"❓ {status}")
 
 
-def format_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
+def _format_single_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
     """Formats the combined strategy report (RAOEO + VA)."""
     lines = []
     today = raoeo_report.get('date', 'Today')
@@ -209,7 +211,28 @@ def format_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
     return "\n".join(lines)
 
 
-def format_rebalancing_report(reb_report: Dict) -> str:
+def format_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
+    """Format strategy reports, separating broker-scoped executions."""
+    raoeo_brokers = raoeo_report.get("broker_reports")
+    va_brokers = va_report.get("broker_reports")
+    if not isinstance(raoeo_brokers, dict) and not isinstance(va_brokers, dict):
+        return _format_single_strategy_report(raoeo_report, va_report)
+
+    raoeo_brokers = raoeo_brokers if isinstance(raoeo_brokers, dict) else {}
+    va_brokers = va_brokers if isinstance(va_brokers, dict) else {}
+    broker_names = dict.fromkeys([*raoeo_brokers, *va_brokers])
+    sections = []
+    for broker in broker_names:
+        heading = _BROKER_ACCOUNT_NAMES.get(broker, broker.upper())
+        body = _format_single_strategy_report(
+            raoeo_brokers.get(broker, {"status": StrategyStatus.DISABLED}),
+            va_brokers.get(broker, {"status": StrategyStatus.DISABLED}),
+        )
+        sections.append(f"🏦 <b>{heading}</b>\n{body}")
+    return "\n\n".join(sections)
+
+
+def _format_single_rebalancing_report(reb_report: Dict) -> str:
     """Formats the rebalancing strategy report."""
     lines = []
     today = reb_report.get('date', 'Today')
@@ -286,3 +309,18 @@ def format_rebalancing_report(reb_report: Dict) -> str:
     lines.extend(_format_execution_results(reb_report.get('execution_results', [])))
 
     return "\n".join(lines)
+
+
+def format_rebalancing_report(reb_report: Dict) -> str:
+    """Format rebalancing reports, separating broker-scoped executions."""
+    broker_reports = reb_report.get("broker_reports")
+    if not isinstance(broker_reports, dict):
+        return _format_single_rebalancing_report(reb_report)
+
+    sections = []
+    for broker, report in broker_reports.items():
+        heading = _BROKER_ACCOUNT_NAMES.get(broker, broker.upper())
+        sections.append(
+            f"🏦 <b>{heading}</b>\n{_format_single_rebalancing_report(report)}"
+        )
+    return "\n\n".join(sections)
