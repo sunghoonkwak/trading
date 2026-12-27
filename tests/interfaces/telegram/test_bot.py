@@ -161,7 +161,8 @@ def test_system_guides_split_off_initial_and_on_runtime_commands():
     runtime = telegram_system.get_runtime_on_guide()
 
     assert "/system_on" in initial
-    assert "/memo" in initial
+    assert "/memo - View recent memos (1 week)" in initial
+    assert "Add memo" not in initial
     assert "/system_off" not in initial
     assert "/system_off" in runtime
     assert "/strategy" in runtime

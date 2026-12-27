@@ -346,7 +346,7 @@ class TradingSystem:
             send_notification(
                 "🚨 <b>Startup failure</b>\n"
                 f"Component: {component}\n"
-                "Trading bot stopped before scheduler/web startup."
+                "Trading runtime remains OFF. Telegram and web control plane remain available."
             )
         except Exception as e:
             logging.error("[Startup] Failed to send startup failure alert: %s", e)

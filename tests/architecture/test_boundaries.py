@@ -30,20 +30,27 @@ def _find_import_violations(source_root: Path) -> list[str]:
         "domain": {
             "application", "infrastructure", "interfaces", "kis", "toss",
             "broker", "core", "data", "state", "scheduler", "web",
+            "main", "runtime_wiring",
         },
         "application/ports": {
             "application", "infrastructure", "interfaces", "kis", "toss",
             "broker", "core", "data", "state", "scheduler", "web",
+            "main", "runtime_wiring",
         },
         "application": {
             "infrastructure", "interfaces", "kis", "toss", "broker", "core",
             "data", "state", "scheduler", "web",
+            "main", "runtime_wiring",
         },
-        "infrastructure": {"interfaces"},
-        "interfaces": {"infrastructure", "kis", "toss", "broker", "data", "state"},
+        "infrastructure": {"interfaces", "main", "runtime_wiring"},
+        "interfaces": {
+            "infrastructure", "kis", "toss", "broker", "data", "state",
+            "main", "runtime_wiring",
+        },
         "infrastructure/kis/kis_api": {
             "application", "domain", "infrastructure", "interfaces", "broker", "core",
             "data", "state", "scheduler", "toss", "web",
+            "main", "runtime_wiring",
         },
     }
     violations = []
@@ -68,6 +75,12 @@ def _find_import_violations(source_root: Path) -> list[str]:
                     continue
                 if any(_is_package_or_child(module, package) for package in forbidden):
                     violations.append(f"{relative_path}: {module}")
+
+    runtime_wiring_path = source_root / "runtime_wiring.py"
+    if runtime_wiring_path.exists():
+        for module in _imports_in(runtime_wiring_path):
+            if _is_package_or_child(module, "main"):
+                violations.append(f"runtime_wiring.py: {module}")
     return sorted(violations)
 
 
@@ -95,6 +108,27 @@ def test_import_violation_reports_the_importing_path(tmp_path):
     (package / "rules.py").write_text("from broker import kis_broker\n", encoding="utf-8")
 
     assert _find_import_violations(source_root) == ["domain/strategy/rules.py: broker"]
+
+
+def test_composition_root_reverse_imports_are_rejected(tmp_path):
+    source_root = tmp_path / "src"
+    for rel, code in (
+        ("main.py", "import runtime_wiring\n"),
+        ("runtime_wiring.py", "import main\n"),
+        ("application/service.py", "import runtime_wiring\n"),
+        ("infrastructure/adapter.py", "from runtime_wiring import build_web_app\n"),
+        ("interfaces/telegram/handler.py", "import main\n"),
+    ):
+        path = source_root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code, encoding="utf-8")
+
+    assert _find_import_violations(source_root) == [
+        "application/service.py: runtime_wiring",
+        "infrastructure/adapter.py: runtime_wiring",
+        "interfaces/telegram/handler.py: main",
+        "runtime_wiring.py: main",
+    ]
 
 
 def test_vendor_kis_import_does_not_load_application_owned_packages(tmp_path):

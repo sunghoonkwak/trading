@@ -4,7 +4,7 @@
 import asyncio
 import logging
 import time
-from typing import Any, Optional, cast
+from typing import Optional
 
 from telegram import Update
 from telegram.ext import (
@@ -111,7 +111,7 @@ def get_initial_control_guide() -> str:
         "Commands:\n"
         "/system_on - Start trading runtime\n"
         "/system_status - Show runtime state\n"
-        "/memo - Add memo"
+        "/memo - View recent memos (1 week)"
     )
 
 

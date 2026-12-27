@@ -1094,6 +1094,8 @@ def test_notify_startup_failure_sends_telegram_alert(monkeypatch):
     assert len(messages) == 1
     assert "Startup failure" in messages[0]
     assert "Toss" in messages[0]
+    assert "Trading runtime remains OFF" in messages[0]
+    assert "before scheduler/web startup" not in messages[0]
 
 
 def test_initialize_toss_starts_websocket_and_runtime_off_stops_it(monkeypatch):
