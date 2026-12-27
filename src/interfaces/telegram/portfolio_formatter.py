@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from application.ports import MarketPriceReader
+from domain.portfolio.symbols import is_kr_asset
 
 
 def format_portfolio_summary(
@@ -70,8 +71,16 @@ def format_weight_diffs(
             continue
 
         ticker = d["ticker"]
-        # For Korean stocks (numeric ticker), show name instead
-        display_name = d.get("name", ticker) if ticker.isdigit() else ticker
+        # For Korean stocks, show name instead of ticker code
+        display_name = (
+            d.get("name", ticker)
+            if is_kr_asset(
+                ticker=ticker,
+                currency=d.get("currency"),
+                market=d.get("market"),
+            )
+            else ticker
+        )
         if d.get("is_group"):
             group_name = d.get("name", ticker)
             current_value = format_usd_k(d.get("current_value_usd", d["cur_w"] * total_usd))
@@ -291,6 +300,10 @@ def format_placed_orders(
         ).upper()
         if order_type == "LIMIT" and time_in_force == "CLS":
             return "LOC"
+        if order_type == "MARKET" and time_in_force == "CLS":
+            return "MOC"
+        if time_in_force == "OPG":
+            return "OPG"
         return order_type
 
     def row_to_order(row):
@@ -321,7 +334,15 @@ def format_placed_orders(
             p_val = row_lower.get("price")
             p_float = as_float(p_val)
             if p_float > 0:
-                currency = "₩" if str(pdno).isdigit() else "$"
+                currency = (
+                    "₩"
+                    if is_kr_asset(
+                        ticker=pdno,
+                        currency=row_lower.get("currency"),
+                        market=row_lower.get("market"),
+                    )
+                    else "$"
+                )
                 price = (
                     f"{currency}{p_float:,.0f}"
                     if currency == "₩"

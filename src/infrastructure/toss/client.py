@@ -10,12 +10,22 @@ from urllib import error, request
 from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER, TossRateLimitManager
 
 _failure_notifier: Callable[[str], None] | None = None
+_token_refresher: Callable[[str | None], str] | None = None
+_RETRYABLE_AUTH_ERROR_CODES = frozenset({"expired-token", "token-revoked"})
 
 
 def configure_failure_notifier(notifier: Callable[[str], None] | None) -> None:
     """Inject best-effort notification delivery from the composition root."""
     global _failure_notifier
     _failure_notifier = notifier
+
+
+def configure_token_refresher(
+    refresher: Callable[[str | None], str] | None,
+) -> None:
+    """Inject 401 token refresh callback from the composition root."""
+    global _token_refresher
+    _token_refresher = refresher
 
 
 def request_json(
@@ -28,8 +38,11 @@ def request_json(
     rate_limiter: TossRateLimitManager = DEFAULT_RATE_LIMIT_MANAGER,
     max_retries: int = 3,
     notify_func: Callable[[str], None] | None = None,
+    token_refresher: Callable[[str | None], str] | None = None,
 ) -> dict[str, object]:
     attempt = 0
+    auth_retried = False
+    refresher = token_refresher if token_refresher is not None else _token_refresher
     while True:
         rate_limiter.wait(group)
         _log_request(api_request, group, action_name, attempt)
@@ -67,6 +80,51 @@ def request_json(
             details = _decode_http_error_body(exc.read(), headers)
             rate_limiter.update_from_headers(group, headers)
             _log_response(group, action_name, exc.code, headers, details)
+            error_code = _extract_error_code(details)
+            current_token = _extract_bearer_token(api_request)
+            if (
+                exc.code == 401
+                and not auth_retried
+                and group.upper() != "AUTH"
+                and refresher is not None
+                and current_token is not None
+                and error_code in _RETRYABLE_AUTH_ERROR_CODES
+            ):
+                try:
+                    new_token = refresher(current_token)
+                except Exception as refresh_exc:
+                    message = (
+                        f"Toss {action_name} request failed: HTTP 401 "
+                        f"({_summarize_error_details(details)}; token refresh failed: {refresh_exc})"
+                    )
+                    _send_failure_notification(
+                        group=group,
+                        action_name=action_name,
+                        message=message,
+                        notify_func=notify_func,
+                    )
+                    raise RuntimeError(message) from refresh_exc
+                if not new_token:
+                    message = (
+                        f"Toss {action_name} request failed: HTTP 401 "
+                        f"({_summarize_error_details(details)}; token refresh returned empty token)"
+                    )
+                    _send_failure_notification(
+                        group=group,
+                        action_name=action_name,
+                        message=message,
+                        notify_func=notify_func,
+                    )
+                    raise RuntimeError(message) from exc
+                api_request.add_header("Authorization", f"Bearer {new_token}")
+                auth_retried = True
+                logging.warning(
+                    "[TossAPI] auth error group=%s action=%s code=%s; refreshed token and retrying once",
+                    group,
+                    action_name,
+                    error_code,
+                )
+                continue
             if exc.code != 429 or attempt >= max_retries:
                 summary = _summarize_error_details(details)
                 message = (
@@ -208,6 +266,31 @@ def _decode_http_error_body(raw_body: bytes, headers: Mapping[str, object]) -> s
     if content_encoding.lower() == "gzip":
         raw_body = gzip.decompress(raw_body)
     return raw_body.decode("utf-8", errors="replace")
+
+
+def _extract_error_code(details: str) -> str | None:
+    try:
+        payload = json.loads(details)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    error_obj = payload.get("error")
+    if isinstance(error_obj, dict):
+        code = error_obj.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip()
+    return None
+
+
+def _extract_bearer_token(api_request) -> str | None:
+    for key, value in api_request.header_items():
+        if str(key).lower() == "authorization" and isinstance(value, str):
+            prefix = "bearer "
+            if value.lower().startswith(prefix):
+                token = value[len(prefix):].strip()
+                return token or None
+    return None
 
 
 def _summarize_error_details(details: str, max_length: int = 300) -> str:

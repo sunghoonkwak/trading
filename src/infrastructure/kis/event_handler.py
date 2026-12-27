@@ -8,6 +8,7 @@ from typing import NotRequired, TypedDict
 
 import pandas as pd
 
+from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
 from infrastructure.event_pipe import print_viewer
@@ -116,8 +117,8 @@ def _handle_domestic_market(tr_id: str, row) -> bool:
     """Handle domestic market data (H0UNASP0: orderbook, H0UNCNT0: tick)."""
     code = row['MKSC_SHRN_ISCD']
 
-    # DEBUG: Log suspicious codes (not 6 digits)
-    if len(code) != 6 or not code.isdigit():
+    # DEBUG: Log suspicious codes (not a 6-character KRX symbol)
+    if not is_krx_symbol(code):
         logging.warning(
             f"[DEBUG-CORRUPTION] Invalid code detected! code={repr(code)}, "
             f"tr_id={tr_id}, row_keys={list(row.keys())}, "

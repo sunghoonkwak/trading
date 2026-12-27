@@ -215,8 +215,12 @@ class TradingSystem:
             from infrastructure.toss.auth import (
                 configure_auth_configuration,
                 ensure_daily_token,
+                refresh_access_token,
             )
-            from infrastructure.toss.client import configure_failure_notifier
+            from infrastructure.toss.client import (
+                configure_failure_notifier,
+                configure_token_refresher,
+            )
             from interfaces.telegram.utils import send_notification
 
             configure_auth_configuration(
@@ -224,6 +228,7 @@ class TradingSystem:
                 credentials_loader=load_credentials,
             )
             configure_failure_notifier(send_notification)
+            configure_token_refresher(refresh_access_token)
             token_path = ensure_daily_token()
             logging.info(f"[Startup] Toss token ready: {token_path}")
             print("[Startup] ✓ Toss API token ready")

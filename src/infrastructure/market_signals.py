@@ -2,10 +2,11 @@
 """External market-calendar and sentiment adapter."""
 
 import logging
+import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from datetime import time as dt_time
-from typing import Dict, Optional, Union, cast
+from typing import Callable, Dict, Optional, Tuple, Union, cast
 
 import pytz
 
@@ -23,6 +24,102 @@ except ImportError:
 
 
 _fg_cache = {"value": 50.0, "last_update": 0.0}
+_DEFAULT_US_REBALANCING_WINDOW = ("09:40", "15:40")
+_us_rebalancing_window_cache: Dict[str, Optional[Tuple[str, str]]] = {}
+_us_rebalancing_window_lock = threading.Lock()
+
+
+def clear_us_rebalancing_window_cache() -> None:
+    """Clear the cached Toss US market-calendar rebalancing windows."""
+    with _us_rebalancing_window_lock:
+        _us_rebalancing_window_cache.clear()
+
+
+def _fetch_toss_us_calendar(us_date: str) -> dict[str, object]:
+    from infrastructure.toss.auth import load_access_token
+    from infrastructure.toss.rest.market_info import get_us_market_calendar
+
+    access_token = load_access_token()
+    return get_us_market_calendar(access_token=access_token, date=us_date)
+
+
+def _parse_iso_datetime(value: object) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Missing ISO datetime string in market calendar")
+    parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Market calendar timestamp must include timezone offset")
+    return parsed
+
+
+def _fallback_us_rebalancing_window(us_date: str) -> Optional[Tuple[str, str]]:
+    try:
+        parsed_date = datetime.strptime(us_date, "%Y-%m-%d")
+    except ValueError:
+        return _DEFAULT_US_REBALANCING_WINDOW
+    if parsed_date.weekday() >= 5:
+        return None
+    if not _has_market_session("NYSE", parsed_date):
+        return None
+    return _DEFAULT_US_REBALANCING_WINDOW
+
+
+def get_us_rebalancing_window(
+    us_date: str,
+    *,
+    fetch_calendar: Optional[Callable[[str], dict[str, object]]] = None,
+    open_offset_minutes: int = 10,
+    close_offset_minutes: int = 20,
+) -> Optional[Tuple[str, str]]:
+    """Return daily-cached ET (start, end) rebalancing window for a US date.
+
+    Uses Toss ``GET /api/v1/market-calendar/US`` to detect holidays and early
+    closes (e.g. 13:00 ET -> 09:40..12:40). Falls back safely on API errors.
+    """
+    with _us_rebalancing_window_lock:
+        if us_date in _us_rebalancing_window_cache:
+            return _us_rebalancing_window_cache[us_date]
+
+    loader = fetch_calendar or _fetch_toss_us_calendar
+    try:
+        calendar = loader(us_date)
+        today = calendar.get("today") if isinstance(calendar, dict) else None
+        if not isinstance(today, dict):
+            raise ValueError("Toss US market calendar response missing 'today'")
+
+        regular = today.get("regularMarket")
+        if regular is None:
+            window: Optional[Tuple[str, str]] = None
+        else:
+            if not isinstance(regular, dict):
+                raise ValueError("Invalid regularMarket entry in US market calendar")
+            tz_et = pytz.timezone("US/Eastern")
+            start_et = _parse_iso_datetime(regular.get("startTime")).astimezone(tz_et)
+            end_et = _parse_iso_datetime(regular.get("endTime")).astimezone(tz_et)
+            window_start = start_et + timedelta(minutes=open_offset_minutes)
+            window_end = end_et - timedelta(minutes=close_offset_minutes)
+            if window_start > window_end:
+                window = None
+            else:
+                window = (
+                    window_start.strftime("%H:%M"),
+                    window_end.strftime("%H:%M"),
+                )
+    except Exception as error:
+        logging.warning(
+            "[MarketUtils] Failed to fetch Toss US market calendar for %s: %s; "
+            "using fallback window",
+            us_date,
+            error,
+        )
+        return _fallback_us_rebalancing_window(us_date)
+
+    with _us_rebalancing_window_lock:
+        if len(_us_rebalancing_window_cache) >= 30:
+            oldest_key = next(iter(_us_rebalancing_window_cache))
+            _us_rebalancing_window_cache.pop(oldest_key, None)
+        _us_rebalancing_window_cache[us_date] = window
+    return window
 
 
 def get_us_market_status(date: Optional[Union[str, datetime]] = None) -> Dict:

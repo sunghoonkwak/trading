@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ TOKEN_EXPIRY_SAFETY_MARGIN = timedelta(minutes=1)
 
 _config_root: Optional[Path] = None
 _credentials_loader: Optional[Callable[..., Any]] = None
+_refresh_lock = threading.Lock()
 
 
 def configure_auth_configuration(
@@ -232,6 +234,40 @@ def load_access_token(
     if not isinstance(access_token, str) or not access_token:
         raise RuntimeError("Saved Toss token file does not contain access_token.")
     return access_token
+
+
+def refresh_access_token(
+    failed_token: str | None = None,
+    *,
+    config: TossAuthConfig | None = None,
+    token_dir: Path | None = None,
+    now: datetime | None = None,
+    issue_token_func: Callable[[TossAuthConfig], TossToken] = issue_token,
+) -> str:
+    """Reissue and persist a Toss access token after 401 expiry/revocation.
+
+    Uses a process-wide lock so concurrent 401 responses reuse a freshly issued
+    token rather than revoking each other's replacement token.
+    """
+    resolved_dir = _configured_root(token_dir)
+    with _refresh_lock:
+        latest = load_latest_token(resolved_dir)
+        if (
+            failed_token
+            and latest is not None
+            and isinstance(latest.get("access_token"), str)
+            and latest["access_token"]
+            and latest["access_token"] != failed_token
+            and not is_token_expired(latest, now=now)
+        ):
+            logging.info("[TossAuth] reusing freshly issued Toss token after 401")
+            return str(latest["access_token"])
+
+        issued_at = now or datetime.now().astimezone()
+        token = issue_token_func(config or load_config())
+        token_path = save_token(token, token_dir=resolved_dir, issued_at=issued_at)
+        logging.warning("[TossAuth] reissued Toss token after 401: %s", token_path)
+        return token.access_token
 
 
 def ensure_daily_token(

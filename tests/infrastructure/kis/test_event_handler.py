@@ -147,3 +147,33 @@ def test_domestic_order_parse_error_has_no_notification_side_effect(monkeypatch)
     assert kis_event_handler._handle_domestic_order(row)
     assert messages[0][0:2] == ("SYS", "ERROR")
     assert messages[0][2].startswith("Error parsing H0STCNI0:")
+
+
+def test_domestic_market_accepts_alphanumeric_krx_symbol(monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        kis_event_handler.trading_config,
+        "get_stock_info",
+        lambda code: {"name": "KRX ETN"} if code == "0101N0" else None,
+    )
+    monkeypatch.setattr(
+        kis_event_handler,
+        "print_viewer",
+        lambda *args: messages.append(args),
+    )
+
+    row = pd.Series(
+        {
+            "MKSC_SHRN_ISCD": "0101N0",
+            "STCK_CNTG_HOUR": "093000",
+            "STCK_PRPR": "12500",
+            "CNTG_VOL": "10",
+            "PRDY_VRSS": "100",
+            "PRDY_CTRT": "0.80",
+            "PRDY_VRSS_SIGN": "2",
+        }
+    )
+
+    assert kis_event_handler._handle_domestic_market("H0UNCNT0", row) is True
+    assert len(messages) == 1
+    assert "0101N0" in messages[0][2]

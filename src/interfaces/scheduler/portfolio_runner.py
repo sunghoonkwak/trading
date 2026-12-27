@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from application.ports import PortfolioReader
+from domain.portfolio.symbols import is_kr_asset
 
 REPORTS_DIR = os.path.join(os.path.expanduser("~"), "KIS_config", "portfolio_history")
 
@@ -112,13 +113,16 @@ def get_comparison_stats(
 
              # Default to USD unless metadata identifies a KRW asset.
              currency = 'USD'
-             if ticker in merged_data:
-                 currency = merged_data[ticker].get('currency', 'USD')
+             if ticker in merged_data and merged_data[ticker].get('currency'):
+                 currency = merged_data[ticker]['currency']
              else:
-                 # Use asset metadata or ticker shape when merged data is absent.
+                 # Use holding/asset metadata first, then KRX symbol shape.
                  asset_info = data.get('asset_info', {}).get(ticker, {})
-                 market = asset_info.get('market', 'US')
-                 if market == 'KR' or (len(ticker) == 6 and ticker.isdigit()):
+                 if is_kr_asset(
+                     ticker=ticker,
+                     currency=h.get('currency') or asset_info.get('currency'),
+                     market=h.get('market') or asset_info.get('market'),
+                 ):
                      currency = 'KRW'
 
              val = h.get('qty', 0) * h.get('cur_price', 0)

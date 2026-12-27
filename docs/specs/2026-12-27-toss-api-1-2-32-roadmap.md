@@ -17,8 +17,8 @@
 
 - **루트 (`src/infrastructure/toss/`)**:
   - `auth.py`: OAuth2 Client Credentials 토큰 발급/파일 캐시/만료 갱신
-  - `client.py`: `request_json()`, `get_result()`, `post_json_result()` (HTTP 429 재시도, 민감정보 마스킹 로깅, 실패 알림 훅)
-  - `rate_limit.py`: 그룹별 토큰 버킷 (1.2.32 최신 그룹·기본 TPS 반영됨; 단 전역 `min_request_interval = 1.0` 유지 중)
+  - `client.py`: `request_json()`, `get_result()`, `post_json_result()` (HTTP 429 재시도, HTTP 401 `expired-token`/`token-revoked` 1회 자동 토큰 재발급 재시도, 민감정보 마스킹 로깅, 실패 알림 훅)
+  - `rate_limit.py`: 그룹별 토큰 버킷 (1.2.32 최신 그룹·기본 TPS 반영, 전역 `min_request_interval = 0.0` 기본값 + `ORDER_INFO` 09:00~09:10 KST 3 TPS 피크 상한)
   - `account_cache.py`: `accountSeq` 프로세스 캐시
   - `broker.py`, `portfolio.py`: 앱용 브로커/포트폴리오 파사드
 - **REST 래퍼 (`src/infrastructure/toss/rest/`)**:
@@ -98,22 +98,21 @@
 
 ---
 
-### P3 (운영 안정성 보강). 장 캘린더·사전 주문 가드·기존 토스 클라이언트 개선
+### P3 (운영 안정성 보강). 장 캘린더·사전 주문 가드·기존 토스 클라이언트 개선 ✅ (1~3 완료, 4 향후 확장용)
 
 신규/개선 API와 함께 아래 항목을 처리하면 자동매매 안정성과 응답 속도가 실질적으로 개선된다.
 
-1. **미국/국내 장 캘린더 실전 연동 (`rest/market_info.py`)**
-   - 현재 `src/interfaces/scheduler/order_runner.py`는 리밸런싱 실행 가능 시간을 `"09:40" <= cur_time <= "15:40"` 고정 문자열로 판단한다.
-   - `get_us_market_calendar()`를 일 1회 캐시해 휴장일 및 **미국 반장(Early Close, 13:00 ET 마감)** 을 정확히 반영하면 장 마감 후 불필요한 주문 오류를 예방할 수 있다.
-2. **매수 유의사항 사전 가드 (`GET /api/v1/stocks/{symbol}/warnings`, 래퍼 추가 필요)**
-   - 1.2.32 REST 43개 중 아직 래퍼가 없는 2개 엔드포인트(`GET /api/v1/stocks`, `GET /api/v1/stocks/{symbol}/warnings`) 중 하나다.
-   - 자동 주문 전 정리매매·단기과열·투자위험·VI 발동 여부를 점검하는 옵션 가드로 활용 가능하다.
-3. **기존 토스 인프라 개선점 (별도 소규모 작업으로 분리 권장)**
-   - **전역 1초 슬립 완화 (`src/infrastructure/toss/rate_limit.py`)**: 현재 `min_request_interval = 1.0`이 상향된 그룹 TPS(`MARKET_DATA` 15, `ORDER` 10, `ASSET` 5 등)를 막고 있다. 서버 헤더(`X-RateLimit-Remaining`, `X-RateLimit-Reset`) + 그룹 버킷 기반으로 완화하되 `ORDER_INFO` 피크(09:00~09:10 KST, 3 TPS)를 고려해 안전 마진을 둔다.
-   - **`401 token-revoked` / `expired-token` 1회 자동 재발급 재시도 (`src/infrastructure/toss/client.py`, `auth.py`)**: 토스는 클라이언트당 유효 토큰이 1개뿐이므로 외부 재발급 등으로 무효화될 때 자동 복구 경로를 추가하면 무중단 안정성이 높아진다.
-   - **토스 미체결 조회 페이징 및 주문 정정 지원 (`src/infrastructure/order_admin.py`)**: `_fetch_toss_open_orders()`에 `cursor`/`hasNext` 순회 추가, 이미 구현된 `rest/orders.py`의 `modify_order()` 연결, `OPG` 라벨 분기 검토.
-   - **영숫자 KRX 종목코드(`0101N0` 등) 통화/시장 판별 정리**: `portfolio_runner.py`, `portfolio_formatter.py`, `web/server.py`, `kis/event_handler.py`의 `isdigit()` 가정을 보유 메타데이터(`market`/`currency`) 우선 방식으로 점진 전환.
-4. **조건주문 (`rest/orders.py`) + `personal:conditional-order`**
+1. **[완료] 미국/국내 장 캘린더 실전 연동 (`rest/market_info.py`)**
+   - `src/infrastructure/market_signals.py`의 `get_us_rebalancing_window()`가 `get_us_market_calendar()`를 일 1회 캐시해 휴장일 및 **미국 반장(Early Close, 13:00 ET 마감 → 09:40~12:40 ET)** 을 반영하고, `src/interfaces/scheduler/order_runner.py`가 주말 제외 및 동적 실행 시간대를 적용하도록 연동 완료 (`src/runtime_wiring.py` 주입).
+2. **[완료] 매수 유의사항 사전 가드 (`GET /api/v1/stocks/{symbol}/warnings`)**
+   - `src/infrastructure/toss/rest/stocks.py`에 `get_stock_warnings()` 래퍼 추가 완료 (미구현 REST 엔드포인트는 `GET /api/v1/stocks` 1개만 남음).
+   - `src/infrastructure/toss/broker.py`에 `TOSS_ENABLE_BUY_WARNING_GUARD` 옵션 가드 추가 완료 (활성화 시 `BUY` 주문 전 정리매매·단기과열·투자경고/위험·VI 발동 종목 차단, 조회 실패 시 fail-closed).
+3. **[완료] 기존 토스 인프라 개선점**
+   - **[완료] 전역 1초 슬립 완화 (`src/infrastructure/toss/rate_limit.py`)**: 기본 `min_request_interval = 0.0` 전환, 대소문자 무관 서버 헤더(`X-RateLimit-Limit`/`Remaining`/`Reset`) 반영 및 reset 대기 버그 수정, `ORDER_INFO` 피크(09:00~09:10 KST) 3 TPS 상한 적용.
+   - **[완료] `401 token-revoked` / `expired-token` 1회 자동 재발급 재시도 (`src/infrastructure/toss/client.py`, `auth.py`, `src/main.py`)**: 프로세스 락 기반 `refresh_access_token()`(동시 401 재사용) 및 `configure_token_refresher()` 1회 재시도 연동 완료.
+   - **[완료] 토스 미체결 조회 페이징 및 주문 정정 지원 (`src/infrastructure/order_admin.py`, `src/interfaces/telegram/portfolio_formatter.py`)**: `_fetch_toss_open_orders()` `hasNext`/`nextCursor` 순회, KR(수량 필수)/US(수량 미전달) 분기 기반 `modify_order()` 정정 연동, `OPG`/`MOC` 라벨 분기 완료.
+   - **[완료] 영숫자 KRX 종목코드(`0101N0` 등) 통화/시장 판별 정리**: `src/domain/portfolio/symbols.py`(`is_krx_symbol`, `is_kr_asset`) 도입 후 `portfolio_runner.py`, `portfolio_formatter.py`, `web/server.py`, `kis/event_handler.py`, `order_admin.py`, `stocks.py`에 메타데이터 우선 + 영숫자 KRX 코드 지원 적용 완료.
+4. **[보류 / 향후 확장용] 조건주문 (`rest/orders.py`) + `personal:conditional-order`**
    - 현재 RAOEO/VA/리밸런싱은 스케줄 기반 일반 지정가/LOC 주문으로 충분하지만, 향후 손절/익절(OCO)이나 예약 진입+청산(OTO) 전략을 도입할 때 토스 서버 측 감시로 위임할 수 있다 (`expireDate` 최대 1년, 수정/취소 시 `409` 동시처리 충돌 처리 필요).
 
 ---
@@ -132,6 +131,6 @@
 
 다른 대화에서 이 문서를 참조해 작업을 시작할 때는 한 번에 모두 구현하지 말고 아래 단위로 쪼개 진행하는 것을 권장한다.
 
-1. **트랙 A (실시간성)**: `src/infrastructure/toss/ws/` 구현 + `personal:order` 이벤트의 텔레그램 알림·대시보드 미체결 자동 동기화 연결
-2. **트랙 B (리포트/정산)**: `get_transactions()` 기반 토스 배당·이자·수수료·체결 요약 서비스 및 텔레그램 명령/일일 리포트 확장
-3. **트랙 C (안정성/성능)**: `rate_limit.py` 전역 간격 개선 + `client.py` `401` 토큰 자동 재발급 + `order_admin.py` 토스 미체결 페이징/정정 + `get_us_market_calendar()` 리밸런싱 시간대 연동
+1. [ ] **트랙 A (실시간성)**: `src/infrastructure/toss/ws/` 구현 + `personal:order` 이벤트의 텔레그램 알림·대시보드 미체결 자동 동기화 연결
+2. [ ] **트랙 B (리포트/정산)**: `get_transactions()` 기반 토스 배당·이자·수수료·체결 요약 서비스 및 텔레그램 명령/일일 리포트 확장
+3. [x] **트랙 C (안정성/성능)** ✅ 완료: `rate_limit.py` 전역 간격 개선 + `client.py` `401` 토큰 자동 재발급 + `order_admin.py` 토스 미체결 페이징/정정/`OPG` + `get_us_market_calendar()` 리밸런싱 시간대 연동 + `get_stock_warnings()` 매수 유의사항 가드 + 영숫자 KRX 종목코드 판별 정리

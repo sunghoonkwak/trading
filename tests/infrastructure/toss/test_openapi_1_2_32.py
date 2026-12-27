@@ -227,3 +227,110 @@ def test_create_order_supports_opg_time_in_force():
     )
     assert result == {"orderId": "ord-1"}
     assert captured["body"]["timeInForce"] == "OPG"
+
+
+def test_get_stock_warnings_validates_symbol_and_returns_list():
+    from infrastructure.toss.rest.stocks import get_stock_warnings
+
+    captured = {}
+
+    def fake_urlopen(api_request, timeout):
+        captured["url"] = api_request.full_url
+        captured["headers"] = dict(api_request.header_items())
+        return _Response(
+            {
+                "result": [
+                    {
+                        "warningType": "OVERHEATED",
+                        "exchange": "KRX",
+                        "startDate": "2026-03-20",
+                        "endDate": "2026-03-27",
+                    }
+                ]
+            }
+        )
+
+    warnings = get_stock_warnings(
+        symbol=" 0101N0 ",
+        access_token="token",
+        base_url="https://example.test",
+        urlopen=fake_urlopen,
+    )
+    assert warnings[0]["warningType"] == "OVERHEATED"
+    assert captured["url"] == "https://example.test/api/v1/stocks/0101N0/warnings"
+    assert captured["headers"]["Authorization"] == "Bearer token"
+
+    with pytest.raises(ValueError, match="symbol"):
+        get_stock_warnings(symbol="../bad", access_token="token")
+
+
+def test_toss_broker_optional_buy_warning_guard(monkeypatch):
+    from domain.strategy.base import OrderSide, StrategyOrder
+    from domain.strategy.constants import ORDER_TYPE_LIMIT
+    from infrastructure.toss import broker as toss_broker
+
+    submitted = []
+    monkeypatch.setattr(toss_broker, "load_access_token", lambda: "token")
+    monkeypatch.setattr(toss_broker, "get_default_account_seq", lambda _tok: 7)
+    monkeypatch.setattr(
+        toss_broker,
+        "create_order",
+        lambda **kwargs: submitted.append(kwargs) or {"orderId": "ord-1"},
+    )
+
+    buy_order = StrategyOrder(
+        symbol="005930",
+        side=OrderSide.BUY,
+        quantity=1,
+        price=70000,
+        order_type=ORDER_TYPE_LIMIT,
+    )
+    sell_order = StrategyOrder(
+        symbol="005930",
+        side=OrderSide.SELL,
+        quantity=1,
+        price=70000,
+        order_type=ORDER_TYPE_LIMIT,
+    )
+
+    # Disabled by default -> does not query warnings
+    monkeypatch.delenv("TOSS_ENABLE_BUY_WARNING_GUARD", raising=False)
+    monkeypatch.setattr(
+        toss_broker,
+        "get_stock_warnings",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("should not query")),
+    )
+    assert toss_broker.place_order(buy_order) == (True, "Success")
+    assert len(submitted) == 1
+
+    # Enabled + blocking warning -> blocks BUY without submitting
+    monkeypatch.setenv("TOSS_ENABLE_BUY_WARNING_GUARD", "true")
+    monkeypatch.setattr(
+        toss_broker,
+        "get_stock_warnings",
+        lambda **_kwargs: [{"warningType": "VI_STATIC"}, {"warningType": "OVERHEATED"}],
+    )
+    ok, msg = toss_broker.place_order(buy_order)
+    assert ok is False
+    assert "OVERHEATED, VI_STATIC" in msg
+    assert len(submitted) == 1
+
+    # Enabled + SELL -> does not block sells
+    assert toss_broker.place_order(sell_order) == (True, "Success")
+    assert len(submitted) == 2
+
+    # Enabled + empty warnings -> submits BUY
+    monkeypatch.setattr(toss_broker, "get_stock_warnings", lambda **_kwargs: [])
+    assert toss_broker.place_order(buy_order) == (True, "Success")
+    assert len(submitted) == 3
+
+    # Enabled + warnings API failure -> fails closed
+    monkeypatch.setattr(
+        toss_broker,
+        "get_stock_warnings",
+        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("warnings down")),
+    )
+    ok, msg = toss_broker.place_order(buy_order)
+    assert ok is False
+    assert "warnings down" in msg
+    assert len(submitted) == 3

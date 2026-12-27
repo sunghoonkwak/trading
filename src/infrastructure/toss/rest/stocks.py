@@ -6,6 +6,7 @@ import re
 from typing import Callable, cast
 from urllib import parse, request
 
+from domain.portfolio.symbols import is_krx_symbol
 from infrastructure.toss.auth import DEFAULT_BASE_URL, DEFAULT_TIMEOUT
 from infrastructure.toss.client import get_result
 
@@ -22,7 +23,7 @@ _SECURITY_TYPES = {
     "ETN",
     "STOCK_WARRANTS",
 }
-_KR_SYMBOL_PATTERN = re.compile(r"(?=.*[0-9])[A-Za-z0-9]{6}")
+_SYMBOL_PATTERN = re.compile(r"[A-Za-z0-9.\-]+")
 
 _RANKING_TYPES = {
     "MARKET_TRADING_AMOUNT",
@@ -80,6 +81,35 @@ def list_stocks(
             access_token=access_token,
             group="STOCK_ALL",
             action_name="stock universe",
+            result_type=list,
+            timeout=timeout,
+            urlopen=urlopen,
+        ),
+    )
+
+
+def get_stock_warnings(
+    *,
+    symbol: str,
+    access_token: str,
+    base_url: str = DEFAULT_BASE_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+    urlopen: Callable[..., object] = request.urlopen,
+) -> list[dict[str, object]]:
+    """Return active buy warnings and VI triggers (`GET /api/v1/stocks/{symbol}/warnings`)."""
+    cleaned = symbol.strip()
+    if not _SYMBOL_PATTERN.fullmatch(cleaned):
+        raise ValueError("symbol must contain only letters, digits, '.', or '-'.")
+
+    encoded_symbol = parse.quote(cleaned, safe="")
+    url = f"{base_url.rstrip('/')}/api/v1/stocks/{encoded_symbol}/warnings"
+    return cast(
+        list[dict[str, object]],
+        get_result(
+            url=url,
+            access_token=access_token,
+            group="STOCK",
+            action_name="stock warnings",
             result_type=list,
             timeout=timeout,
             urlopen=urlopen,
@@ -449,7 +479,7 @@ def _get_stock_trading_trend(
     urlopen: Callable[..., object],
 ) -> dict[str, object]:
     symbol = symbol.strip()
-    if not _KR_SYMBOL_PATTERN.fullmatch(symbol):
+    if not is_krx_symbol(symbol):
         raise ValueError("symbol must be a six-character KRX stock code.")
     if count is not None:
         if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 100:

@@ -831,3 +831,29 @@ def test_portfolio_formatter_formats_open_orders_for_kis_and_toss():
     assert "<b>Toss</b>" in text
     assert "<b>TQQQ</b>" in text
     assert "LOC  3 @ $80.25" in text
+
+
+def test_format_placed_orders_handles_toss_opg_and_alphanumeric_krx_symbol():
+    import pandas as pd
+
+    from interfaces.telegram import portfolio_formatter
+
+    df = pd.DataFrame(
+        [
+            {
+                "_market": "TOSS",
+                "symbol": "0101N0",
+                "currency": "KRW",
+                "side": "BUY",
+                "orderType": "LIMIT",
+                "timeInForce": "OPG",
+                "price": 12500,
+                "remainingQuantity": "5",
+            },
+        ]
+    )
+
+    text = portfolio_formatter.format_placed_orders(df, num_us=0, num_kr=0, num_toss=1)
+
+    assert "<b>0101N0</b>" in text
+    assert "OPG  5 @ ₩12,500" in text

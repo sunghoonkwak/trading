@@ -294,6 +294,58 @@ class TossAuthTest(unittest.TestCase):
             "renewed-token",
         )
 
+    def test_refresh_access_token_reissues_and_reuses_fresh_token(self):
+        from infrastructure.toss.auth import (
+            TossAuthConfig,
+            TossToken,
+            refresh_access_token,
+        )
+
+        token_dir = self._temporary_directory()
+        now = datetime(2026, 6, 13, 10, 0, tzinfo=timezone(timedelta(hours=9)))
+        (token_dir / "TOSS20260613_090000.json").write_text(
+            json.dumps(
+                {
+                    "access_token": "stale-token",
+                    "token_type": "Bearer",
+                    "expires_in": 86400,
+                    "issued_at": "2026-06-13T09:00:00+09:00",
+                    "expires_at": "2026-06-14T09:00:00+09:00",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        issued = []
+
+        def fake_issue(config):
+            issued.append(config.client_id)
+            return TossToken(
+                access_token="fresh-token",
+                token_type="Bearer",
+                expires_in=86400,
+            )
+
+        cfg = TossAuthConfig(client_id="client-id", client_secret="client-secret")
+        first = refresh_access_token(
+            failed_token="stale-token",
+            config=cfg,
+            token_dir=token_dir,
+            now=now,
+            issue_token_func=fake_issue,
+        )
+        second = refresh_access_token(
+            failed_token="stale-token",
+            config=cfg,
+            token_dir=token_dir,
+            now=now,
+            issue_token_func=fake_issue,
+        )
+
+        self.assertEqual(first, "fresh-token")
+        self.assertEqual(second, "fresh-token")
+        self.assertEqual(issued, ["client-id"])
+
     def _temporary_directory(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -580,12 +632,13 @@ class TossOrderApiTest(unittest.TestCase):
 
 
 class TossRateLimitTest(unittest.TestCase):
-    def test_request_json_waits_one_second_between_requests(self):
+    def test_request_json_respects_explicit_min_request_interval(self):
         from infrastructure.toss.client import request_json
         from infrastructure.toss.rate_limit import TossRateLimitManager
 
         clock = FakeClock()
         manager = TossRateLimitManager(
+            min_request_interval=1.0,
             sleep_func=clock.sleep,
             monotonic_func=clock.monotonic,
         )
@@ -619,6 +672,175 @@ class TossRateLimitTest(unittest.TestCase):
 
         self.assertEqual(request_times, [0.0, 1.0])
         self.assertEqual(clock.sleeps, [1.0])
+
+    def test_default_rate_limiter_uses_group_bucket_without_global_one_second_sleep(self):
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        clock = FakeClock()
+        manager = TossRateLimitManager(
+            sleep_func=clock.sleep,
+            monotonic_func=clock.monotonic,
+        )
+
+        # MARKET_DATA default is 15 TPS: 3 rapid calls should not sleep.
+        for _ in range(3):
+            manager.wait("MARKET_DATA")
+        # Independent group (MARKET_INFO) should also not sleep behind MARKET_DATA.
+        manager.wait("MARKET_INFO")
+
+        self.assertEqual(clock.sleeps, [])
+
+    def test_order_info_peak_caps_limit_to_three_tps_during_kr_open(self):
+        from infrastructure.toss.rate_limit import KST, TossRateLimitManager
+
+        clock = FakeClock()
+        peak_time = datetime(2026, 6, 15, 9, 5, tzinfo=KST)
+        manager = TossRateLimitManager(
+            sleep_func=clock.sleep,
+            monotonic_func=clock.monotonic,
+            now_kst_func=lambda: peak_time,
+        )
+
+        # ORDER_INFO starts with 6 tokens, capped to 3 during 09:00-09:10 KST.
+        for _ in range(4):
+            manager.wait("ORDER_INFO")
+
+        self.assertEqual(len(clock.sleeps), 1)
+        self.assertAlmostEqual(clock.sleeps[0], 1.0 / 3.0, places=6)
+
+    def test_update_from_headers_accepts_case_insensitive_rate_limit_headers(self):
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        clock = FakeClock()
+        manager = TossRateLimitManager(
+            sleep_func=clock.sleep,
+            monotonic_func=clock.monotonic,
+        )
+
+        manager.update_from_headers(
+            "MARKET_DATA",
+            {
+                "x-ratelimit-limit": "10",
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": "2",
+            },
+        )
+        manager.wait("MARKET_DATA")
+
+        self.assertEqual(len(clock.sleeps), 1)
+        self.assertAlmostEqual(clock.sleeps[0], 2.0, places=6)
+
+    def test_request_json_retries_once_after_401_token_revoked(self):
+        from infrastructure.toss.client import request_json
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        manager = TossRateLimitManager(sleep_func=lambda _seconds: None)
+        notifications = []
+        seen_auth_headers = []
+        refreshed_inputs = []
+
+        def fake_urlopen(api_request, timeout):
+            auth_header = dict(api_request.header_items()).get("Authorization")
+            seen_auth_headers.append(auth_header)
+            if len(seen_auth_headers) == 1:
+                raise error.HTTPError(
+                    api_request.full_url,
+                    401,
+                    "Unauthorized",
+                    {},
+                    io.BytesIO(b'{"error":{"code":"token-revoked"}}'),
+                )
+            return _response({"result": {"ok": True}})
+
+        def fake_refresh(failed_token):
+            refreshed_inputs.append(failed_token)
+            return "fresh-token"
+
+        api_request = request.Request(
+            "https://example.test/api/v1/holdings",
+            headers={"Authorization": "Bearer old-token"},
+            method="GET",
+        )
+        payload = request_json(
+            api_request,
+            group="ASSET",
+            action_name="holdings",
+            timeout=10.0,
+            urlopen=fake_urlopen,
+            rate_limiter=manager,
+            notify_func=notifications.append,
+            token_refresher=fake_refresh,
+        )
+
+        self.assertEqual(payload["result"], {"ok": True})
+        self.assertEqual(refreshed_inputs, ["old-token"])
+        self.assertEqual(
+            seen_auth_headers,
+            ["Bearer old-token", "Bearer fresh-token"],
+        )
+        self.assertEqual(notifications, [])
+
+    def test_request_json_does_not_refresh_for_non_retryable_401_or_twice(self):
+        from infrastructure.toss.client import request_json
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        manager = TossRateLimitManager(sleep_func=lambda _seconds: None)
+        refreshes = []
+
+        def invalid_token_urlopen(api_request, timeout):
+            raise error.HTTPError(
+                api_request.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(b'{"error":{"code":"invalid-token"}}'),
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+            request_json(
+                request.Request(
+                    "https://example.test/api/v1/holdings",
+                    headers={"Authorization": "Bearer old-token"},
+                    method="GET",
+                ),
+                group="ASSET",
+                action_name="holdings",
+                timeout=10.0,
+                urlopen=invalid_token_urlopen,
+                rate_limiter=manager,
+                token_refresher=lambda tok: refreshes.append(tok) or "new-token",
+            )
+        self.assertEqual(refreshes, [])
+
+        # Repeated expired-token must stop after 1 retry.
+        attempts = []
+
+        def always_expired_urlopen(api_request, timeout):
+            attempts.append(dict(api_request.header_items()).get("Authorization"))
+            raise error.HTTPError(
+                api_request.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(b'{"error":{"code":"expired-token"}}'),
+            )
+
+        with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+            request_json(
+                request.Request(
+                    "https://example.test/api/v1/holdings",
+                    headers={"Authorization": "Bearer old-token"},
+                    method="GET",
+                ),
+                group="ASSET",
+                action_name="holdings",
+                timeout=10.0,
+                urlopen=always_expired_urlopen,
+                rate_limiter=manager,
+                token_refresher=lambda tok: refreshes.append(tok) or "new-token",
+            )
+        self.assertEqual(refreshes, ["old-token"])
+        self.assertEqual(attempts, ["Bearer old-token", "Bearer new-token"])
 
     def test_request_json_retries_429_after_retry_after(self):
         from infrastructure.toss.client import request_json
@@ -924,7 +1146,7 @@ class TossRateLimitTest(unittest.TestCase):
         self.assertEqual(len(notifications), 1)
         self.assertIn("must be a JSON object", notifications[0])
 
-    def test_market_helpers_share_default_request_interval(self):
+    def test_market_helpers_use_independent_group_buckets_by_default(self):
         from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER
         from infrastructure.toss.rest.market_data import get_orderbook
         from infrastructure.toss.rest.market_info import get_exchange_rate
@@ -966,7 +1188,7 @@ class TossRateLimitTest(unittest.TestCase):
             manager._buckets = original_buckets
             manager._next_request_at = original_next_request_at
 
-        self.assertEqual(request_times, [0.0, 1.0])
+        self.assertEqual(request_times, [0.0, 0.0])
 
 
 class FakeClock:

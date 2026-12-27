@@ -32,11 +32,13 @@ class SchedulerOrderRunner:
         notify: Callable[[str], None],
         format_strategy_report: Callable[[dict, dict], str],
         format_rebalancing_report: Callable[[dict], str],
+        get_rebalancing_window: Callable[[str], tuple[str, str] | None] | None = None,
     ) -> None:
         self._strategy_run_service = strategy_run_service
         self._notify = notify
         self._format_strategy_report = format_strategy_report
         self._format_rebalancing_report = format_rebalancing_report
+        self._get_rebalancing_window = get_rebalancing_window
         self._last_first_notify_date = ""
 
     def run_daily_order_report(self) -> None:
@@ -62,9 +64,19 @@ class SchedulerOrderRunner:
         import pytz
 
         now_et = datetime.now(pytz.timezone("US/Eastern"))
+        if now_et.weekday() >= 5:
+            return
         us_date = now_et.strftime("%Y-%m-%d")
         cur_time = now_et.strftime("%H:%M")
-        if not ("09:40" <= cur_time <= "15:40"):
+        window = (
+            self._get_rebalancing_window(us_date)
+            if self._get_rebalancing_window is not None
+            else ("09:40", "15:40")
+        )
+        if window is None:
+            return
+        start_time, end_time = window
+        if not (start_time <= cur_time <= end_time):
             return
 
         from domain.strategy.base import StrategyStatus

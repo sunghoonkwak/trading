@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
 
+from domain.portfolio.symbols import is_kr_asset
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, clear_order_states, update_order_state
 
@@ -52,6 +53,14 @@ def _get_toss_cancel_helpers():
     return load_access_token, get_default_account_seq, cancel_order
 
 
+def _get_toss_modify_helpers():
+    from infrastructure.toss.account_cache import get_default_account_seq
+    from infrastructure.toss.auth import load_access_token
+    from infrastructure.toss.rest.orders import modify_order
+
+    return load_access_token, get_default_account_seq, modify_order
+
+
 def _fetch_toss_open_orders() -> pd.DataFrame:
     from infrastructure.toss.account_cache import get_default_account_seq
     from infrastructure.toss.auth import load_access_token
@@ -59,16 +68,39 @@ def _fetch_toss_open_orders() -> pd.DataFrame:
 
     access_token = load_access_token()
     account_seq = get_default_account_seq(access_token)
-    result = get_orders(
-        account_seq=account_seq,
-        status="OPEN",
-        access_token=access_token,
-    )
-    orders = result.get("orders")
-    if not isinstance(orders, list) or not orders:
+    all_orders: list[dict[str, Any]] = []
+    cursor: Optional[str] = None
+    seen_cursors: set[str] = set()
+
+    while True:
+        kwargs: Dict[str, Any] = {
+            "account_seq": account_seq,
+            "status": "OPEN",
+            "access_token": access_token,
+        }
+        if cursor is not None:
+            kwargs["cursor"] = cursor
+        result = get_orders(**kwargs)
+        orders = result.get("orders")
+        if isinstance(orders, list) and orders:
+            all_orders.extend(orders)
+
+        has_next = bool(result.get("hasNext"))
+        next_cursor = result.get("nextCursor")
+        if (
+            not has_next
+            or not isinstance(next_cursor, str)
+            or not next_cursor
+            or next_cursor in seen_cursors
+        ):
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    if not all_orders:
         return pd.DataFrame()
 
-    df_toss = pd.DataFrame(orders)
+    df_toss = pd.DataFrame(all_orders)
     df_toss["_market"] = "TOSS"
     return df_toss
 
@@ -108,6 +140,10 @@ def _toss_order_label(row_l: Dict[str, Any]) -> str:
     time_in_force = str(row_l.get("timeinforce", row_l.get("time_in_force", ""))).upper()
     if order_type == "LIMIT" and time_in_force == "CLS":
         return "LOC"
+    if order_type == "MARKET" and time_in_force == "CLS":
+        return "MOC"
+    if time_in_force == "OPG":
+        return "OPG"
     return order_type
 
 
@@ -159,8 +195,9 @@ def _format_toss_order_for_display(
     row_l: Dict[str, Any],
 ) -> Tuple[str, str, str, Optional[str]]:
     side = "Buy" if str(row_l.get("side", "")).upper() == "BUY" else "Sell"
-    if _toss_order_label(row_l) == "LOC":
-        side = f"LOC {side}"
+    label = _toss_order_label(row_l)
+    if label in {"LOC", "MOC", "OPG"}:
+        side = f"{label} {side}"
 
     p_val = row_l.get("price")
     try:
@@ -302,22 +339,101 @@ def fetch_open_orders() -> Tuple[pd.DataFrame, int, int, int]:
     return combined, len(df_us), len(df_kr), len(df_toss)
 
 
+def _parse_positive_decimal_text(value: Any) -> Optional[str]:
+    if value is None or pd.isna(value):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    if parsed <= 0:
+        return None
+    return text
+
+
+def _parse_positive_int_text(value: Any) -> Optional[str]:
+    if value is None or pd.isna(value):
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = Decimal(text)
+    except (InvalidOperation, ValueError):
+        return None
+    if parsed <= 0 or parsed != parsed.to_integral_value():
+        return None
+    return str(parsed.quantize(Decimal("1")))
+
+
 def _execute_toss_manage_action(
     action_type: str,
     order_no: str,
+    order_data: Dict[str, Any],
+    new_price: Optional[str],
 ) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
-    if action_type != "2":
-        return None, "Toss order correction is not supported"
+    if action_type == "2":
+        load_access_token, get_default_account_seq, cancel_order = (
+            _get_toss_cancel_helpers()
+        )
+        access_token = load_access_token()
+        account_seq = get_default_account_seq(access_token)
+        result = cancel_order(
+            order_id=str(order_no),
+            account_seq=account_seq,
+            access_token=access_token,
+        )
+        logging.info("[OrderAdmin] TOSS CANCEL success: %s", _mask_order_id(order_no))
+        return pd.DataFrame([result]), None
 
-    load_access_token, get_default_account_seq, cancel_order = _get_toss_cancel_helpers()
+    if action_type != "1":
+        return None, f"Unsupported Toss order action: {action_type}"
+
+    price_text = _parse_positive_decimal_text(new_price)
+    if price_text is None:
+        return None, "Valid positive new_price is required for Toss order correction"
+
+    symbol = _first_present(
+        order_data.get("symbol"),
+        order_data.get("pdno"),
+        order_data.get("stck_shrn_iscd"),
+        default="",
+    )
+    is_kr = is_kr_asset(
+        ticker=symbol,
+        currency=order_data.get("currency"),
+        market=order_data.get("market"),
+    )
+
+    quantity_text: Optional[str] = None
+    if is_kr:
+        raw_qty = _first_present(
+            order_data.get("remainingquantity"),
+            order_data.get("remaining_quantity"),
+            order_data.get("quantity"),
+            order_data.get("orderquantity"),
+        )
+        quantity_text = _parse_positive_int_text(raw_qty)
+        if quantity_text is None:
+            return None, "Valid positive integer quantity is required for KR Toss order correction"
+
+    load_access_token, get_default_account_seq, modify_order = (
+        _get_toss_modify_helpers()
+    )
     access_token = load_access_token()
     account_seq = get_default_account_seq(access_token)
-    result = cancel_order(
+    result = modify_order(
         order_id=str(order_no),
         account_seq=account_seq,
         access_token=access_token,
+        order_type="LIMIT",
+        quantity=quantity_text,
+        price=price_text,
     )
-    logging.info("[OrderAdmin] TOSS CANCEL success: %s", _mask_order_id(order_no))
+    logging.info("[OrderAdmin] TOSS CORRECT success: %s", _mask_order_id(order_no))
     return pd.DataFrame([result]), None
 
 
@@ -415,7 +531,7 @@ def _execute_manage_action(
     new_price: Optional[str],
 ) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
     if market == "TOSS":
-        return _execute_toss_manage_action(action_type, order_no)
+        return _execute_toss_manage_action(action_type, order_no, order_data, new_price)
     return _execute_kis_manage_action(
         market,
         action_type,

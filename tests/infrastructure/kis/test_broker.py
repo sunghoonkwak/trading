@@ -465,6 +465,132 @@ def test_order_admin_executes_toss_cancel_through_toss_endpoint(monkeypatch):
     }
 
 
+def test_order_admin_fetches_all_paginated_toss_open_orders(monkeypatch):
+    from infrastructure import order_admin
+    from infrastructure.toss import account_cache, auth
+    from infrastructure.toss.rest import orders as toss_orders
+
+    seen_cursors = []
+
+    def fake_get_orders(**kwargs):
+        seen_cursors.append(kwargs.get("cursor"))
+        if kwargs.get("cursor") is None:
+            return {
+                "orders": [{"orderId": "ord-1", "symbol": "AAPL"}],
+                "hasNext": True,
+                "nextCursor": "cur-2",
+            }
+        return {
+            "orders": [{"orderId": "ord-2", "symbol": "0101N0"}],
+            "hasNext": False,
+            "nextCursor": None,
+        }
+
+    monkeypatch.setattr(auth, "load_access_token", lambda: "token")
+    monkeypatch.setattr(account_cache, "get_default_account_seq", lambda _t: 7)
+    monkeypatch.setattr(toss_orders, "get_orders", fake_get_orders)
+
+    df = order_admin._fetch_toss_open_orders()
+
+    assert seen_cursors == [None, "cur-2"]
+    assert list(df["orderId"]) == ["ord-1", "ord-2"]
+    assert list(df["_market"]) == ["TOSS", "TOSS"]
+
+
+def test_order_admin_executes_toss_modify_for_us_and_kr_orders(monkeypatch):
+    from infrastructure import order_admin
+
+    us_calls = {}
+    monkeypatch.setattr(
+        order_admin,
+        "_get_toss_modify_helpers",
+        lambda: (
+            lambda: "access-token",
+            lambda access_token: 7,
+            lambda **kwargs: us_calls.update(kwargs) or {"orderId": "us-mod-1"},
+        ),
+    )
+
+    res_us, msg_us = order_admin.execute_manage_action(
+        "TOSS",
+        "1",
+        {"orderId": "us-1", "symbol": "TQQQ", "currency": "USD", "remainingQuantity": "5"},
+        new_price="62.50",
+    )
+    assert msg_us is None
+    assert res_us.iloc[0]["orderId"] == "us-mod-1"
+    assert us_calls == {
+        "order_id": "us-1",
+        "account_seq": 7,
+        "access_token": "access-token",
+        "order_type": "LIMIT",
+        "quantity": None,
+        "price": "62.50",
+    }
+
+    kr_calls = {}
+    monkeypatch.setattr(
+        order_admin,
+        "_get_toss_modify_helpers",
+        lambda: (
+            lambda: "access-token",
+            lambda access_token: 7,
+            lambda **kwargs: kr_calls.update(kwargs) or {"orderId": "kr-mod-1"},
+        ),
+    )
+    res_kr, msg_kr = order_admin.execute_manage_action(
+        "TOSS",
+        "1",
+        {"orderId": "kr-1", "symbol": "0101N0", "currency": "KRW", "remainingQuantity": "10.0"},
+        new_price="71000",
+    )
+    assert msg_kr is None
+    assert res_kr.iloc[0]["orderId"] == "kr-mod-1"
+    assert kr_calls == {
+        "order_id": "kr-1",
+        "account_seq": 7,
+        "access_token": "access-token",
+        "order_type": "LIMIT",
+        "quantity": "10",
+        "price": "71000",
+    }
+
+    res_bad, msg_bad = order_admin.execute_manage_action(
+        "TOSS",
+        "1",
+        {"orderId": "kr-1", "symbol": "0101N0", "currency": "KRW"},
+        new_price="",
+    )
+    assert res_bad is None
+    assert "new_price" in msg_bad
+
+
+def test_order_admin_formats_toss_opg_and_moc_labels():
+    from infrastructure import order_admin
+
+    assert order_admin._format_order_for_display(
+        "TOSS",
+        {
+            "side": "BUY",
+            "ordertype": "LIMIT",
+            "timeinforce": "OPG",
+            "price": 70000,
+            "remainingquantity": "2",
+            "orderedat": "2026-06-15T08:40:00+09:00",
+        },
+    ) == ("OPG Buy", "70000.00", "2", "08:40:00")
+    assert order_admin._format_order_for_display(
+        "TOSS",
+        {
+            "side": "SELL",
+            "ordertype": "MARKET",
+            "timeinforce": "CLS",
+            "price": 0,
+            "remainingquantity": "3",
+        },
+    ) == ("MOC Sell", "Market", "3", None)
+
+
 def test_order_admin_executes_overseas_cancel_through_kis_endpoint(monkeypatch):
     from infrastructure import order_admin
 

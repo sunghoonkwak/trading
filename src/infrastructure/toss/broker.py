@@ -2,13 +2,49 @@
 """Application-owned facade for Toss strategy trading operations."""
 
 import logging
+import os
 from typing import Dict, Tuple
 
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
+from infrastructure.runtime_settings import ENV_TRUE_VALUES
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import load_access_token
 from infrastructure.toss.rest.orders import create_order, get_buying_power
+from infrastructure.toss.rest.stocks import get_stock_warnings
+
+_BLOCKING_BUY_WARNING_TYPES = frozenset({
+    "LIQUIDATION_TRADING",
+    "OVERHEATED",
+    "INVESTMENT_WARNING",
+    "INVESTMENT_RISK",
+    "VI_STATIC",
+    "VI_DYNAMIC",
+    "VI_STATIC_AND_DYNAMIC",
+})
+
+
+def _is_buy_warning_guard_enabled() -> bool:
+    return (
+        os.environ.get("TOSS_ENABLE_BUY_WARNING_GUARD", "").strip().lower()
+        in ENV_TRUE_VALUES
+    )
+
+
+def _check_buy_warnings(symbol: str, access_token: str) -> str | None:
+    warnings = get_stock_warnings(symbol=symbol, access_token=access_token)
+    matched = sorted(
+        {
+            str(item.get("warningType", "")).strip().upper()
+            for item in warnings
+            if isinstance(item, dict)
+            and str(item.get("warningType", "")).strip().upper()
+            in _BLOCKING_BUY_WARNING_TYPES
+        }
+    )
+    if matched:
+        return f"Blocked by Toss stock warning(s): {', '.join(matched)}"
+    return None
 
 
 def _to_float(value, field_name: str) -> float:
@@ -61,6 +97,15 @@ def place_order(order: StrategyOrder) -> Tuple[bool, str]:
     try:
         payload = _order_payload(order)
         access_token = load_access_token()
+        if order.side == OrderSide.BUY and _is_buy_warning_guard_enabled():
+            warning_reason = _check_buy_warnings(order.symbol, access_token)
+            if warning_reason is not None:
+                logging.warning(
+                    "[Toss] Skipping BUY order for %s: %s",
+                    order.symbol,
+                    warning_reason,
+                )
+                return False, warning_reason
         account_seq = get_default_account_seq(access_token)
         create_order(
             account_seq=account_seq,

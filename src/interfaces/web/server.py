@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from application.ports import OrderControlService
+from domain.portfolio.symbols import is_kr_asset
 
 
 @dataclass(frozen=True)
@@ -298,8 +299,23 @@ async def get_holdings_data(ticker: str):
         pnl = total_stk_eval - total_invest
         pnl_rate = (pnl / total_invest * 100) if total_invest > 0 else 0
 
-        # Determine currency (Heuristic: 6 digits = KRW, others = USD)
-        currency = "KRW" if ticker.isdigit() and len(ticker) == 6 else "USD"
+        # Determine currency from holding/portfolio metadata first, then symbol shape.
+        matched_ticker = matches[0].get('ticker', ticker)
+        merged_info = data_result.get('merged_data', {}).get(matched_ticker, {})
+        asset_info = data_result.get('asset_info', {}).get(matched_ticker, {})
+        currency = (
+            "KRW"
+            if is_kr_asset(
+                ticker=matched_ticker,
+                currency=(
+                    matches[0].get('currency')
+                    or merged_info.get('currency')
+                    or asset_info.get('currency')
+                ),
+                market=matches[0].get('market') or asset_info.get('market'),
+            )
+            else "USD"
+        )
 
         # Map account IDs to names
         accounts_list = data_result.get('accounts', [])

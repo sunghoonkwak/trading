@@ -368,6 +368,7 @@ def build_scheduler_runner(
     strategy_runtime: Any,
 ) -> Any:
     """Compose SchedulerRunner with explicit strategy and portfolio runners."""
+    from infrastructure import market_signals
     from interfaces.scheduler.order_runner import SchedulerOrderRunner
     from interfaces.scheduler.runner import SchedulerRunner
     from interfaces.telegram.report_formatter import (
@@ -383,6 +384,7 @@ def build_scheduler_runner(
             notify=send_notification,
             format_strategy_report=format_strategy_report,
             format_rebalancing_report=format_rebalancing_report,
+            get_rebalancing_window=market_signals.get_us_rebalancing_window,
         ),
         portfolio_runner=build_portfolio_runner(config_root=config_root),
     )
