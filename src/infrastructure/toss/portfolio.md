@@ -5,7 +5,8 @@ normalized portfolio-source format.
 
 ## Responsibilities
 
-- Reads the `토스` account with the default portfolio account sequence of `1`.
+- Reads the `토스` account using `get_default_account_seq(access_token)` unless
+  an explicit `account_seq` is supplied.
 - Converts holdings into normalized holdings and asset metadata.
 - Converts KRW and USD `cashBuyingPower` values into cash holdings.
 

@@ -912,3 +912,45 @@ def test_format_placed_orders_handles_toss_opg_and_alphanumeric_krx_symbol():
 
     assert "<b>0101N0</b>" in text
     assert "OPG  5 @ ₩12,500" in text
+
+
+def test_format_portfolio_summary_scales_us_assets_in_thousands_and_handles_none_rate():
+    from interfaces.telegram import portfolio_formatter
+
+    text = portfolio_formatter.format_portfolio_summary(
+        {
+            "total_value_usd": 80_000.0,
+            "exchange_rate": 1400.0,
+            "stats": {
+                "us_stock_usd": 50_000.0,
+                "us_cash_usd": 10_000.0,
+                "us_pct": 75.0,
+                "us_cash_ratio": 16.7,
+                "kr_stock_krw": 20_000_000.0,
+                "kr_cash_krw": 8_000_000.0,
+                "kr_pct": 25.0,
+                "kr_cash_ratio": 28.6,
+                "total_cash_usd": 15_714.28,
+            },
+        },
+        lambda: 52.0,
+    )
+
+    assert "🇺🇸 <b>US Assets</b>: $60.0K (75.0%)" in text
+    assert "🇰🇷 <b>KR Assets</b>: ₩28.0M (25.0%)" in text
+
+    none_rate_text = portfolio_formatter.format_portfolio_summary(
+        {
+            "total_value_usd": 10_000.0,
+            "exchange_rate": None,
+            "stats": {
+                "us_stock_usd": 8_000.0,
+                "us_cash_usd": 2_000.0,
+                "us_pct": 100.0,
+            },
+        },
+        lambda: 50.0,
+    )
+
+    assert "Rate: 0.0" in none_rate_text
+    assert "🇺🇸 <b>US Assets</b>: $10.0K (100.0%)" in none_rate_text

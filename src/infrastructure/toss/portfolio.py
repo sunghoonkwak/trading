@@ -7,7 +7,6 @@ from domain.portfolio.scope import TOSS_ACCOUNT_NAME, empty_portfolio_source
 from infrastructure.toss.client import parse_toss_float
 
 TOSS_ACCOUNT_KEY = TOSS_ACCOUNT_NAME
-TOSS_DEFAULT_ACCOUNT_SEQ = 1
 
 _empty_source = empty_portfolio_source
 _to_float = parse_toss_float
@@ -20,14 +19,17 @@ def _toss_market(country: str, currency: str) -> str:
 
 
 def fetch_toss_portfolio(
-    account_seq: int = TOSS_DEFAULT_ACCOUNT_SEQ,
+    account_seq: Optional[int] = None,
 ) -> Tuple[Dict[str, Any], Optional[str]]:
     """Fetch Toss holdings and buying power in the standard source format."""
+    from infrastructure.toss.account_cache import get_default_account_seq
     from infrastructure.toss.auth import load_access_token
     from infrastructure.toss.rest.account import get_holdings
     from infrastructure.toss.rest.orders import get_buying_power
 
     access_token = load_access_token()
+    if account_seq is None:
+        account_seq = get_default_account_seq(access_token)
     holdings_result = get_holdings(
         account_seq=account_seq,
         access_token=access_token,

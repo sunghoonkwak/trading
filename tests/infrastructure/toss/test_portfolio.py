@@ -7,15 +7,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 def test_fetch_toss_portfolio_converts_api_payload(monkeypatch):
     from infrastructure.toss import portfolio as toss_portfolio
 
-    captured = {"buying_power": []}
+    captured = {"holdings": [], "buying_power": [], "account_seq_tokens": []}
 
     monkeypatch.setattr(
         "infrastructure.toss.auth.load_access_token",
         lambda: "access-token",
     )
     monkeypatch.setattr(
-        "infrastructure.toss.rest.account.get_holdings",
-        lambda **kwargs: {
+        "infrastructure.toss.account_cache.get_default_account_seq",
+        lambda token: captured["account_seq_tokens"].append(token) or 7,
+    )
+
+    def fake_holdings(**kwargs):
+        captured["holdings"].append(kwargs)
+        return {
             "items": [
                 {
                     "symbol": "005930",
@@ -36,8 +41,9 @@ def test_fetch_toss_portfolio_converts_api_payload(monkeypatch):
                     "averagePurchasePrice": "155.3",
                 },
             ]
-        },
-    )
+        }
+
+    monkeypatch.setattr("infrastructure.toss.rest.account.get_holdings", fake_holdings)
 
     def fake_buying_power(**kwargs):
         captured["buying_power"].append(kwargs)
@@ -53,6 +59,9 @@ def test_fetch_toss_portfolio_converts_api_payload(monkeypatch):
     source, error = toss_portfolio.fetch_toss_portfolio()
 
     assert error is None
+    assert captured["account_seq_tokens"] == ["access-token"]
+    assert captured["holdings"][0]["account_seq"] == 7
+    assert [call["account_seq"] for call in captured["buying_power"]] == [7, 7]
     assert source["accounts"] == {
         "토스": {"name": "토스"}
     }
@@ -91,3 +100,34 @@ def test_fetch_toss_portfolio_converts_api_payload(monkeypatch):
         },
     ]
     assert [call["currency"] for call in captured["buying_power"]] == ["KRW", "USD"]
+
+
+def test_fetch_toss_portfolio_honors_explicit_account_seq_override(monkeypatch):
+    from infrastructure.toss import portfolio as toss_portfolio
+
+    seen = []
+
+    monkeypatch.setattr(
+        "infrastructure.toss.auth.load_access_token",
+        lambda: "access-token",
+    )
+    monkeypatch.setattr(
+        "infrastructure.toss.account_cache.get_default_account_seq",
+        lambda _token: (_ for _ in ()).throw(
+            AssertionError("explicit account_seq must bypass default lookup")
+        ),
+    )
+    monkeypatch.setattr(
+        "infrastructure.toss.rest.account.get_holdings",
+        lambda **kwargs: seen.append(("holdings", kwargs["account_seq"])) or {"items": []},
+    )
+    monkeypatch.setattr(
+        "infrastructure.toss.rest.orders.get_buying_power",
+        lambda **kwargs: seen.append((kwargs["currency"], kwargs["account_seq"]))
+        or {"cashBuyingPower": "0"},
+    )
+
+    _, error = toss_portfolio.fetch_toss_portfolio(account_seq=9)
+
+    assert error is None
+    assert seen == [("holdings", 9), ("KRW", 9), ("USD", 9)]
