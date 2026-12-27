@@ -22,7 +22,7 @@
 rebalancing application collaborators를 명시적으로 전달해 호출합니다.
 
 - **출력 (Output)**: `bool` (성공 여부)
-- **중복 방지 (Lock)**: `threading.Lock`과 `_is_initialized` 플래그를 사용하여 중복 실행을 원천 차단합니다.
+- **중복 방지 (Lock)**: `threading.Lock`과 `_is_initialized` 플래그로 중복 실행을 방지하며, 자격 증명 로드와 봇 스레드 시작이 성공한 뒤에만 초기화 완료로 표시합니다.
 - **Session ID**: 봇 시작 시 무작위 UUID(8자리)를 생성하여 로그 및 텔레그램 시작 메시지에 표시, 인스턴스 식별을 돕습니다.
 
 ### `telegram_system.register_system_handlers`

@@ -98,22 +98,9 @@ def initialize_telegram(
     Initialize Telegram bot and start polling in a background thread.
     Uses asyncio event loop explicitly to avoid set_wakeup_fd issues.
     """
-    global _app, _bot_token, _chat_id, _is_initialized
+    global _bot_token, _chat_id, _is_initialized
 
-    with _init_lock:
-        if _is_initialized:
-            logging.warning(f"[Telegram] Bot initialization skipped (already initialized in Session {_session_id})")
-            return True
-        _is_initialized = True
-
-    logging.info(f"[Telegram] Initializing bot... (Session: {_session_id})")
-
-    _bot_token, _chat_id = credentials_loader()
-    if not _bot_token or not _chat_id:
-        logging.error("Failed to load Telegram credentials. Bot not started.")
-        return False
-
-    def run_bot():
+    def run_bot(bot_token: str, chat_id: str) -> None:
         """Run bot with explicit loop."""
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -133,7 +120,7 @@ def initialize_telegram(
             # Build Application
             _app = (
                 Application.builder()
-                .token(_bot_token)
+                .token(bot_token)
                 .read_timeout(15)
                 .write_timeout(15)
                 .connect_timeout(15)
@@ -142,7 +129,7 @@ def initialize_telegram(
             )
 
             # Register Handlers
-            set_telegram_bot(_app.bot, _chat_id, add_alert)
+            set_telegram_bot(_app.bot, chat_id, add_alert)
             register_system_handlers(_app, runtime_controller)
             register_portfolio_handlers(_app, portfolio_dependencies)
             register_strategy_handlers(_app, strategy_dependencies)
@@ -185,9 +172,32 @@ def initialize_telegram(
         finally:
             loop.close()
 
-    # Start bot in background thread
-    bot_thread = threading.Thread(target=run_bot, daemon=True)
-    bot_thread.start()
+    with _init_lock:
+        if _is_initialized:
+            logging.warning(f"[Telegram] Bot initialization skipped (already initialized in Session {_session_id})")
+            return True
+
+        logging.info(f"[Telegram] Initializing bot... (Session: {_session_id})")
+
+        bot_token, chat_id = credentials_loader()
+        if not bot_token or not chat_id:
+            logging.error("Failed to load Telegram credentials. Bot not started.")
+            return False
+
+        _bot_token, _chat_id = bot_token, chat_id
+        try:
+            # Start bot in background thread
+            bot_thread = threading.Thread(
+                target=run_bot,
+                args=(bot_token, chat_id),
+                daemon=True,
+            )
+            bot_thread.start()
+        except Exception:
+            _bot_token = None
+            _chat_id = None
+            raise
+        _is_initialized = True
 
     return True
 

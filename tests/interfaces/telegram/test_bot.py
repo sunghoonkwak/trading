@@ -676,3 +676,120 @@ def test_ticker_not_in_portfolio_hides_current_price_source(monkeypatch):
     assert "<b>Cur Price:</b> $7,460.00" in text
     assert "(WebSocket)" not in text
     assert "(API)" not in text
+
+
+def _initialize_telegram_kwargs(credentials_loader):
+    from application.runtime_service import RuntimeCommandResult, RuntimeController
+
+    return {
+        "portfolio_dependencies": _portfolio_dependencies(),
+        "strategy_dependencies": _strategy_dependencies(),
+        "strategy_run_service": SimpleNamespace(run_rebalancing=lambda *, execute: {}),
+        "memo_store": telegram_memo.MemoStore(
+            load=lambda: {}, save=lambda _memos: True, add_alert=lambda _message: None
+        ),
+        "runtime_controller": RuntimeController(
+            start=lambda: RuntimeCommandResult(True, "ON"),
+            stop=lambda: RuntimeCommandResult(True, "OFF"),
+            is_running=lambda: False,
+        ),
+        "credentials_loader": credentials_loader,
+        "add_alert": lambda _msg, _level: None,
+    }
+
+
+def test_initialize_telegram_allows_retry_after_credential_load_failure(monkeypatch):
+    from interfaces.telegram import bot as telegram_bot
+
+    monkeypatch.setattr(telegram_bot, "_is_initialized", False)
+    monkeypatch.setattr(telegram_bot, "_bot_token", None)
+    monkeypatch.setattr(telegram_bot, "_chat_id", None)
+
+    started_threads = []
+
+    class FakeThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            started_threads.append((self.args, self.daemon))
+
+    monkeypatch.setattr(telegram_bot.threading, "Thread", FakeThread)
+
+    first = telegram_bot.initialize_telegram(
+        **_initialize_telegram_kwargs(lambda: (None, None))
+    )
+    assert first is False
+    assert telegram_bot._is_initialized is False
+    assert telegram_bot._bot_token is None
+    assert telegram_bot._chat_id is None
+    assert started_threads == []
+
+    second = telegram_bot.initialize_telegram(
+        **_initialize_telegram_kwargs(lambda: ("test-token", "12345"))
+    )
+    assert second is True
+    assert telegram_bot._is_initialized is True
+    assert telegram_bot._bot_token == "test-token"
+    assert telegram_bot._chat_id == "12345"
+    assert started_threads == [(("test-token", "12345"), True)]
+
+    loader_calls = []
+    third = telegram_bot.initialize_telegram(
+        **_initialize_telegram_kwargs(
+            lambda: loader_calls.append("called") or ("other-token", "99999")
+        )
+    )
+    assert third is True
+    assert loader_calls == []
+    assert len(started_threads) == 1
+
+
+def test_initialize_telegram_keeps_uninitialized_when_credentials_loader_raises(monkeypatch):
+    import pytest
+
+    from interfaces.telegram import bot as telegram_bot
+
+    monkeypatch.setattr(telegram_bot, "_is_initialized", False)
+    monkeypatch.setattr(telegram_bot, "_bot_token", None)
+    monkeypatch.setattr(telegram_bot, "_chat_id", None)
+
+    def failing_loader():
+        raise OSError("credential file unreadable")
+
+    with pytest.raises(OSError, match="credential file unreadable"):
+        telegram_bot.initialize_telegram(**_initialize_telegram_kwargs(failing_loader))
+
+    assert telegram_bot._is_initialized is False
+    assert telegram_bot._bot_token is None
+    assert telegram_bot._chat_id is None
+
+
+def test_initialize_telegram_rolls_back_state_when_thread_start_fails(monkeypatch):
+    import pytest
+
+    from interfaces.telegram import bot as telegram_bot
+
+    monkeypatch.setattr(telegram_bot, "_is_initialized", False)
+    monkeypatch.setattr(telegram_bot, "_bot_token", None)
+    monkeypatch.setattr(telegram_bot, "_chat_id", None)
+
+    class FailingThread:
+        def __init__(self, *, target, args=(), daemon=False):
+            pass
+
+        def start(self):
+            raise RuntimeError("cannot start thread")
+
+    monkeypatch.setattr(telegram_bot.threading, "Thread", FailingThread)
+
+    with pytest.raises(RuntimeError, match="cannot start thread"):
+        telegram_bot.initialize_telegram(
+            **_initialize_telegram_kwargs(lambda: ("test-token", "12345"))
+        )
+
+    assert telegram_bot._is_initialized is False
+    assert telegram_bot._bot_token is None
+    assert telegram_bot._chat_id is None
