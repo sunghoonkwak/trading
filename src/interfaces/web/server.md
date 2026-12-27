@@ -43,8 +43,8 @@ openssl req -x509 -newkey rsa:4096 -keyout src/interfaces/web/certs/key.pem -out
 ```
 
 ### 인증서 위치
-- `src/interfaces/web/certs/cert.pem`: SSL 인증서
-- `src/interfaces/web/certs/key.pem`: 개인 키
+- `src/interfaces/web/certs/cert.pem`: SSL 인증서 (로컬 전용, Git/Docker 빌드 제외)
+- `src/interfaces/web/certs/key.pem`: 개인 키 (로컬 전용, Git/Docker 빌드 제외)
 
 ### 동작 방식
 - 인증서 파일이 존재하면 자동으로 **HTTPS**로 실행

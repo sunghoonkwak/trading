@@ -114,3 +114,5 @@ wheels/
 .app.lock
 tests/tmp/*
 !tests/tmp/.gitkeep
+*.pem
+*.key
