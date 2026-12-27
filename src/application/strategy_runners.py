@@ -538,32 +538,36 @@ def run_va_strategy(
 
         if not orders:
             report["status"] = StrategyStatus.SKIPPED
-        elif not execute:
+            if execute:
+                save_data = build_strategy_history_data(
+                    report,
+                    "va",
+                    extra_fields={"targets_context": targets_context},
+                )
+                save_strategy(history_service, today_str, "va", save_data)
+            return report
+
+        if not execute:
             report["status"] = (
                 StrategyStatus.NON_MARKET_TIME
                 if not market_status["is_market_open"]
                 else StrategyStatus.SKIPPED
             )
-        elif not market_status["is_market_open"]:
-            report["status"] = StrategyStatus.NON_MARKET_TIME
-        else:
-            submit_strategy_orders(
-                report=report,
-                strategy_key="va",
-                today_str=today_str,
-                orders=orders,
-                history_service=history_service,
-                order_report_service=order_report_service,
-                extra_fields={"targets_context": targets_context},
-            )
+            return report
 
-        if not execute or not orders or not market_status["is_market_open"]:
-            save_data = build_strategy_history_data(
-                report,
-                "va",
-                extra_fields={"targets_context": targets_context},
-            )
-            save_strategy(history_service, today_str, "va", save_data)
+        if not market_status["is_market_open"]:
+            report["status"] = StrategyStatus.NON_MARKET_TIME
+            return report
+
+        submit_strategy_orders(
+            report=report,
+            strategy_key="va",
+            today_str=today_str,
+            orders=orders,
+            history_service=history_service,
+            order_report_service=order_report_service,
+            extra_fields={"targets_context": targets_context},
+        )
 
     except requests.exceptions.Timeout as e:
         logging.error(f"[API Timeout] VA Service Timeout Error: {e}", exc_info=True)

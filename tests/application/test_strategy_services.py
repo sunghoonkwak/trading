@@ -518,6 +518,49 @@ def test_history_service_reads_and_writes_only_one_broker_scope():
     assert saved[0][0]["brokers"]["kis"]["raoeo"] == {"orders": ["kis-order"]}
 
 
+def test_history_service_clear_date_is_broker_scoped():
+    history = [
+        {
+            "date": "2026-07-11",
+            "brokers": {
+                "toss": {"raoeo": {"orders": ["toss-order"]}},
+                "kis": {"raoeo": {"orders": ["kis-order"]}},
+            },
+        },
+        {
+            "date": "2026-07-10",
+            "brokers": {
+                "toss": {"raoeo": {"orders": ["old-toss-order"]}},
+            },
+        },
+    ]
+
+    def save_history(value):
+        history[:] = deepcopy(value)
+        return True
+
+    toss_service = StrategyHistoryService(
+        load=lambda: deepcopy(history),
+        save=save_history,
+        broker_name="toss",
+    )
+    kis_service = StrategyHistoryService(
+        load=lambda: deepcopy(history),
+        save=save_history,
+        broker_name="kis",
+    )
+
+    assert toss_service.clear_date("2026-07-11") == {"date": "2026-07-11", "removed": True}
+    assert history[0] == {
+        "date": "2026-07-11",
+        "brokers": {"kis": {"raoeo": {"orders": ["kis-order"]}}},
+    }
+    assert toss_service.clear_date("2026-07-11") == {"date": "2026-07-11", "removed": False}
+
+    assert kis_service.clear_date("2026-07-11") == {"date": "2026-07-11", "removed": True}
+    assert [entry["date"] for entry in history] == ["2026-07-10"]
+
+
 def test_broker_history_rejects_unmigrated_flat_strategy_entries():
     service = StrategyHistoryService(
         load=lambda: [

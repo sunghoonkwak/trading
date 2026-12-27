@@ -157,14 +157,35 @@ class StrategyHistoryService:
         return scoped
 
     def clear_date(self, target_date: str) -> dict[str, Any]:
-        """Remove one date's complete strategy history entry."""
+        """Remove one date's strategy history entry for the active scope."""
         history = self._load_document()
-        updated = [
-            entry
-            for entry in history
-            if not (isinstance(entry, dict) and entry.get("date") == target_date)
-        ]
-        removed = len(updated) != len(history)
+        if self._broker_name is None:
+            updated = [
+                entry
+                for entry in history
+                if not (isinstance(entry, dict) and entry.get("date") == target_date)
+            ]
+            removed = len(updated) != len(history)
+        else:
+            updated = []
+            removed = False
+            for entry in history:
+                if not (isinstance(entry, dict) and entry.get("date") == target_date):
+                    updated.append(entry)
+                    continue
+                brokers = entry.get("brokers")
+                if isinstance(brokers, dict) and self._broker_name in brokers:
+                    remaining_brokers = {
+                        name: data
+                        for name, data in brokers.items()
+                        if name != self._broker_name
+                    }
+                    removed = True
+                    if remaining_brokers:
+                        updated.append({**entry, "brokers": remaining_brokers})
+                else:
+                    updated.append(entry)
+
         if removed and not self._save(updated):
             raise RuntimeError("Failed to save strategy_history.json.")
         return {"date": target_date, "removed": removed}

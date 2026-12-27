@@ -1156,3 +1156,82 @@ def test_run_strategy_suite_reuses_context_for_raoeo_and_va(monkeypatch):
     assert va_report["status"] == StrategyStatus.SKIPPED
     assert len(portfolio_calls) == 1
     assert portfolio_calls[0][0] is True
+
+
+def test_run_va_dry_run_does_not_persist_history(monkeypatch):
+    config = {
+        "value_averaging": {
+            "enabled": True,
+            "targets": {"AAPL": {"enabled": True}},
+        },
+    }
+    saved = []
+    _open_market(monkeypatch)
+    monkeypatch.setattr(execution_service, "_load_history", lambda: [])
+    monkeypatch.setattr(
+        execution_service,
+        "load_json",
+        lambda file_type, default=None: config,
+    )
+    monkeypatch.setattr(
+        execution_service,
+        "save_json",
+        lambda _file, data: saved.append(data) or True,
+    )
+    preview_order = StrategyOrder(
+        "AAPL",
+        OrderSide.BUY,
+        1,
+        160.0,
+        order_type=ORDER_TYPE_LOC,
+    )
+    monkeypatch.setattr(
+        execution_service.value_averaging,
+        "calculate_orders",
+        lambda **_kwargs: ([preview_order], {"AAPL": {"day_count": 1}}),
+    )
+
+    dry_report = execution_service.run_va_strategy(
+        execute=False,
+        market_snapshot=({"AAPL": {"qty": 2}}, {"AAPL": 160.0}),
+    )
+
+    assert dry_report["status"] == StrategyStatus.SKIPPED
+    assert dry_report["orders"] == [preview_order]
+    assert saved == []
+
+
+def test_run_va_execute_with_no_orders_persists_targets_context(monkeypatch):
+    config = {
+        "value_averaging": {
+            "enabled": True,
+            "targets": {"AAPL": {"enabled": True}},
+        },
+    }
+    saved = []
+    _open_market(monkeypatch)
+    monkeypatch.setattr(execution_service, "_load_history", lambda: [])
+    monkeypatch.setattr(
+        execution_service,
+        "load_json",
+        lambda file_type, default=None: config,
+    )
+    monkeypatch.setattr(
+        execution_service,
+        "save_json",
+        lambda _file, data: saved.append(data) or True,
+    )
+    monkeypatch.setattr(
+        execution_service.value_averaging,
+        "calculate_orders",
+        lambda **_kwargs: ([], {"AAPL": {"day_count": 3}}),
+    )
+
+    report = execution_service.run_va_strategy(
+        execute=True,
+        market_snapshot=({"AAPL": {"qty": 2}}, {"AAPL": 160.0}),
+    )
+
+    assert report["status"] == StrategyStatus.SKIPPED
+    assert len(saved) == 1
+    assert saved[0][0]["va"]["targets_context"] == {"AAPL": {"day_count": 3}}
