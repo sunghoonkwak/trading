@@ -20,7 +20,7 @@ class _Response:
 
 
 def test_get_transactions_builds_validated_query():
-    from infrastructure.toss.get_transactions import get_transactions
+    from infrastructure.toss.rest.account import get_transactions
 
     captured = {}
 
@@ -72,7 +72,7 @@ def test_get_transactions_builds_validated_query():
 
 
 def test_get_investor_trading_rankings_builds_validated_query():
-    from infrastructure.toss.get_rankings import get_investor_trading_rankings
+    from infrastructure.toss.rest.stocks import get_investor_trading_rankings
 
     urls = []
 
@@ -103,7 +103,7 @@ def test_get_investor_trading_rankings_builds_validated_query():
 
 
 def test_sector_helpers_build_validated_queries():
-    from infrastructure.toss.get_sectors import (
+    from infrastructure.toss.rest.stocks import (
         get_sector_detail,
         get_sector_etfs,
         get_sector_rankings,
@@ -162,7 +162,7 @@ def test_sector_helpers_build_validated_queries():
 
 
 def test_stock_trading_trends_accepts_alphanumeric_krx_symbol():
-    from infrastructure.toss.get_stock_trading_trends import get_stock_investor_trading
+    from infrastructure.toss.rest.stocks import get_stock_investor_trading
 
     captured = {}
 
@@ -205,7 +205,7 @@ def test_rate_limit_defaults_include_openapi_1_2_32_groups():
 
 
 def test_create_order_supports_opg_time_in_force():
-    from infrastructure.toss.create_order import create_order
+    from infrastructure.toss.rest.orders import create_order
 
     captured = {}
 

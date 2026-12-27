@@ -20,7 +20,7 @@ class _Response:
 
 
 def test_list_stocks_builds_validated_query():
-    from infrastructure.toss.list_stocks import list_stocks
+    from infrastructure.toss.rest.stocks import list_stocks
 
     captured = {}
 
@@ -67,7 +67,7 @@ def test_list_stocks_builds_validated_query():
 
 
 def test_get_stock_investor_trading_builds_validated_query():
-    from infrastructure.toss.get_stock_trading_trends import get_stock_investor_trading
+    from infrastructure.toss.rest.stocks import get_stock_investor_trading
 
     captured = {}
 
@@ -113,7 +113,7 @@ def test_get_stock_investor_trading_builds_validated_query():
 
 
 def test_get_stock_program_trades_builds_query():
-    from infrastructure.toss.get_stock_trading_trends import get_stock_program_trades
+    from infrastructure.toss.rest.stocks import get_stock_program_trades
 
     captured = {}
 
@@ -131,7 +131,7 @@ def test_get_stock_program_trades_builds_query():
 
 
 def test_get_stock_short_selling_builds_query():
-    from infrastructure.toss.get_stock_trading_trends import get_stock_short_selling
+    from infrastructure.toss.rest.stocks import get_stock_short_selling
 
     captured = {}
 
@@ -152,7 +152,7 @@ def test_get_stock_short_selling_builds_query():
 
 
 def test_get_stock_credit_trades_builds_query():
-    from infrastructure.toss.get_stock_trading_trends import get_stock_credit_trades
+    from infrastructure.toss.rest.stocks import get_stock_credit_trades
 
     captured = {}
 
@@ -173,7 +173,7 @@ def test_get_stock_credit_trades_builds_query():
 
 
 def test_get_stock_securities_lending_builds_query():
-    from infrastructure.toss.get_stock_trading_trends import get_stock_securities_lending
+    from infrastructure.toss.rest.stocks import get_stock_securities_lending
 
     captured = {}
 

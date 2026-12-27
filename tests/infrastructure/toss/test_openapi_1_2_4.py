@@ -24,7 +24,7 @@ class _Response:
 
 
 def test_get_rankings_builds_validated_query():
-    from infrastructure.toss.get_rankings import get_rankings
+    from infrastructure.toss.rest.stocks import get_rankings
 
     captured = {}
 
@@ -59,7 +59,7 @@ def test_get_rankings_builds_validated_query():
 
 
 def test_market_indicator_helpers_build_queries():
-    from infrastructure.toss.get_market_indicators import (
+    from infrastructure.toss.rest.market_info import (
         get_market_indicator_candles,
         get_market_indicator_investor_trading,
         get_market_indicator_prices,
@@ -109,7 +109,7 @@ def test_market_indicator_helpers_build_queries():
 
 
 def test_create_conditional_order_posts_validated_body():
-    from infrastructure.toss.conditional_orders import create_conditional_order
+    from infrastructure.toss.rest.orders import create_conditional_order
 
     captured = {}
 
@@ -142,7 +142,7 @@ def test_create_conditional_order_posts_validated_body():
 
 
 def test_conditional_order_validates_type_rules():
-    from infrastructure.toss.conditional_orders import create_conditional_order
+    from infrastructure.toss.rest.orders import create_conditional_order
 
     with pytest.raises(ValueError, match="require LIMIT"):
         create_conditional_order(
@@ -171,7 +171,7 @@ def test_conditional_order_validates_type_rules():
 
 
 def test_conditional_order_read_modify_and_cancel_requests():
-    from infrastructure.toss.conditional_orders import (
+    from infrastructure.toss.rest.orders import (
         cancel_conditional_order,
         get_conditional_order,
         get_conditional_orders,

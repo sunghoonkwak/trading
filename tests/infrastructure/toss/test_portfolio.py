@@ -14,7 +14,7 @@ def test_fetch_toss_portfolio_converts_api_payload(monkeypatch):
         lambda: "access-token",
     )
     monkeypatch.setattr(
-        "infrastructure.toss.get_holdings.get_holdings",
+        "infrastructure.toss.rest.account.get_holdings",
         lambda **kwargs: {
             "items": [
                 {
@@ -47,7 +47,7 @@ def test_fetch_toss_portfolio_converts_api_payload(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "infrastructure.toss.get_buying_power.get_buying_power", fake_buying_power
+        "infrastructure.toss.rest.orders.get_buying_power", fake_buying_power
     )
 
     source, error = toss_portfolio.fetch_toss_portfolio()

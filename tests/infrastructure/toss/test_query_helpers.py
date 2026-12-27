@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
     ],
 )
 def test_get_candles_validates_interval_and_count(interval, count, message):
-    from infrastructure.toss.get_candles import get_candles
+    from infrastructure.toss.rest.market_data import get_candles
 
     with pytest.raises(ValueError, match=message):
         get_candles(
@@ -27,17 +27,17 @@ def test_get_candles_validates_interval_and_count(interval, count, message):
 
 
 def test_get_candles_builds_all_query_options(monkeypatch):
-    from infrastructure.toss import get_candles
+    from infrastructure.toss.rest import market_data
 
     captured = {}
 
-    def fake_get_payload(**kwargs):
+    def fake_get_result(**kwargs):
         captured.update(kwargs)
         return {"items": []}
 
-    monkeypatch.setattr(get_candles, "_get_payload", fake_get_payload)
+    monkeypatch.setattr(market_data, "get_result", fake_get_result)
 
-    result = get_candles.get_candles(
+    result = market_data.get_candles(
         symbol=" AAPL ",
         interval="1d",
         count=20,
@@ -57,27 +57,27 @@ def test_get_candles_builds_all_query_options(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("module_name", "function_name", "country"),
+    ("function_name", "country"),
     [
-        ("infrastructure.toss.get_kr_market_calendar", "get_kr_market_calendar", "KR"),
-        ("infrastructure.toss.get_us_market_calendar", "get_us_market_calendar", "US"),
+        ("get_kr_market_calendar", "KR"),
+        ("get_us_market_calendar", "US"),
     ],
 )
 def test_market_calendar_builds_optional_date(
     monkeypatch,
-    module_name,
     function_name,
     country,
 ):
-    module = __import__(module_name, fromlist=[function_name])
+    from infrastructure.toss.rest import market_info
+
     captured = {}
     monkeypatch.setattr(
-        module,
-        "_get_result_object",
+        market_info,
+        "get_result",
         lambda **kwargs: captured.update(kwargs) or {"days": []},
     )
 
-    result = getattr(module, function_name)(
+    result = getattr(market_info, function_name)(
         access_token="token",
         date="2026-07-09",
         base_url="https://example.test/",
@@ -96,23 +96,23 @@ def test_market_calendar_builds_optional_date(
     [(0, "between 1 and 50"), (51, "between 1 and 50")],
 )
 def test_get_trades_validates_count(count, message):
-    from infrastructure.toss.get_trades import get_trades
+    from infrastructure.toss.rest.market_data import get_trades
 
     with pytest.raises(ValueError, match=message):
         get_trades(symbol="AAPL", count=count, access_token="token")
 
 
 def test_get_trades_builds_query(monkeypatch):
-    from infrastructure.toss import get_trades
+    from infrastructure.toss.rest import market_data
 
     captured = {}
     monkeypatch.setattr(
-        get_trades,
-        "_get_payload",
+        market_data,
+        "get_result",
         lambda **kwargs: captured.update(kwargs) or [{"price": "200"}],
     )
 
-    result = get_trades.get_trades(
+    result = market_data.get_trades(
         symbol=" AAPL ",
         count=50,
         access_token="token",
@@ -125,16 +125,16 @@ def test_get_trades_builds_query(monkeypatch):
 
 
 def test_get_price_limit_builds_query(monkeypatch):
-    from infrastructure.toss import get_price_limit
+    from infrastructure.toss.rest import market_data
 
     captured = {}
     monkeypatch.setattr(
-        get_price_limit,
-        "_get_payload",
+        market_data,
+        "get_result",
         lambda **kwargs: captured.update(kwargs) or {"upper": "300"},
     )
 
-    result = get_price_limit.get_price_limit(
+    result = market_data.get_price_limit(
         symbol=" AAPL ",
         access_token="token",
         base_url="https://example.test/",
@@ -148,7 +148,8 @@ def test_get_price_limit_builds_query(monkeypatch):
 
 
 def test_get_commissions_builds_account_request(monkeypatch):
-    from infrastructure.toss import get_commissions
+    from infrastructure.toss import client
+    from infrastructure.toss.rest.orders import get_commissions
 
     captured = {}
 
@@ -157,9 +158,9 @@ def test_get_commissions_builds_account_request(monkeypatch):
         captured.update(kwargs)
         return {"result": [{"market": "US"}]}
 
-    monkeypatch.setattr(get_commissions, "request_json", fake_request_json)
+    monkeypatch.setattr(client, "request_json", fake_request_json)
 
-    result = get_commissions.get_commissions(
+    result = get_commissions(
         account_seq=7,
         access_token="token",
         base_url="https://example.test/",
@@ -172,23 +173,25 @@ def test_get_commissions_builds_account_request(monkeypatch):
 
 
 def test_get_commissions_rejects_missing_result(monkeypatch):
-    from infrastructure.toss import get_commissions
+    from infrastructure.toss import client
+    from infrastructure.toss.rest.orders import get_commissions
 
     monkeypatch.setattr(
-        get_commissions,
+        client,
         "request_json",
         lambda *_args, **_kwargs: {"result": {}},
     )
 
     with pytest.raises(RuntimeError, match="result list"):
-        get_commissions.get_commissions(
+        get_commissions(
             account_seq=7,
             access_token="token",
         )
 
 
 def test_get_order_encodes_id_and_builds_account_request(monkeypatch):
-    from infrastructure.toss import get_order
+    from infrastructure.toss import client
+    from infrastructure.toss.rest.orders import get_order
 
     captured = {}
 
@@ -197,9 +200,9 @@ def test_get_order_encodes_id_and_builds_account_request(monkeypatch):
         captured.update(kwargs)
         return {"result": {"id": "order/id"}}
 
-    monkeypatch.setattr(get_order, "request_json", fake_request_json)
+    monkeypatch.setattr(client, "request_json", fake_request_json)
 
-    result = get_order.get_order(
+    result = get_order(
         order_id=" order/id ",
         account_seq=3,
         access_token="token",
@@ -213,22 +216,23 @@ def test_get_order_encodes_id_and_builds_account_request(monkeypatch):
 
 
 def test_get_order_validates_id_and_result(monkeypatch):
-    from infrastructure.toss import get_order
+    from infrastructure.toss import client
+    from infrastructure.toss.rest.orders import get_order
 
     with pytest.raises(ValueError, match="order_id"):
-        get_order.get_order(
+        get_order(
             order_id=" ",
             account_seq=3,
             access_token="token",
         )
 
     monkeypatch.setattr(
-        get_order,
+        client,
         "request_json",
         lambda *_args, **_kwargs: {"result": []},
     )
     with pytest.raises(RuntimeError, match="result object"):
-        get_order.get_order(
+        get_order(
             order_id="id",
             account_seq=3,
             access_token="token",
@@ -236,7 +240,8 @@ def test_get_order_validates_id_and_result(monkeypatch):
 
 
 def test_get_sellable_quantity_builds_request_and_validates(monkeypatch):
-    from infrastructure.toss import get_sellable_quantity
+    from infrastructure.toss import client
+    from infrastructure.toss.rest.orders import get_sellable_quantity
 
     captured = {}
 
@@ -246,12 +251,12 @@ def test_get_sellable_quantity_builds_request_and_validates(monkeypatch):
         return {"result": {"quantity": "5"}}
 
     monkeypatch.setattr(
-        get_sellable_quantity,
+        client,
         "request_json",
         fake_request_json,
     )
 
-    result = get_sellable_quantity.get_sellable_quantity(
+    result = get_sellable_quantity(
         account_seq=9,
         symbol=" AAPL ",
         access_token="token",
@@ -265,7 +270,7 @@ def test_get_sellable_quantity_builds_request_and_validates(monkeypatch):
     assert captured["request"].headers["X-tossinvest-account"] == "9"
 
     with pytest.raises(ValueError, match="symbol"):
-        get_sellable_quantity.get_sellable_quantity(
+        get_sellable_quantity(
             account_seq=9,
             symbol=" ",
             access_token="token",
@@ -273,16 +278,17 @@ def test_get_sellable_quantity_builds_request_and_validates(monkeypatch):
 
 
 def test_get_sellable_quantity_rejects_missing_result(monkeypatch):
-    from infrastructure.toss import get_sellable_quantity
+    from infrastructure.toss import client
+    from infrastructure.toss.rest.orders import get_sellable_quantity
 
     monkeypatch.setattr(
-        get_sellable_quantity,
+        client,
         "request_json",
         lambda *_args, **_kwargs: {"result": []},
     )
 
     with pytest.raises(RuntimeError, match="result object"):
-        get_sellable_quantity.get_sellable_quantity(
+        get_sellable_quantity(
             account_seq=9,
             symbol="AAPL",
             access_token="token",
@@ -290,16 +296,16 @@ def test_get_sellable_quantity_rejects_missing_result(monkeypatch):
 
 
 def test_modify_order_normalizes_body_and_encodes_id(monkeypatch):
-    from infrastructure.toss import modify_order
+    from infrastructure.toss.rest import orders
 
     captured = {}
     monkeypatch.setattr(
-        modify_order,
-        "_post_order_action",
+        orders,
+        "post_json_result",
         lambda **kwargs: captured.update(kwargs) or {"id": "changed"},
     )
 
-    result = modify_order.modify_order(
+    result = orders.modify_order(
         order_id=" order/id ",
         account_seq=2,
         access_token="token",

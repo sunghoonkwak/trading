@@ -855,7 +855,7 @@ def test_batch_price_fallback_respects_kis_rest_api_disabled(monkeypatch):
         lambda: "access-token",
     )
     monkeypatch.setattr(
-        "infrastructure.toss.get_prices.get_prices",
+        "infrastructure.toss.rest.market_data.get_prices",
         lambda symbols, access_token: [],
     )
     monkeypatch.setattr(

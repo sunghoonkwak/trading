@@ -35,8 +35,8 @@ def fetch_toss_portfolio(
 ) -> Tuple[Dict[str, Any], Optional[str]]:
     """Fetch Toss holdings and buying power in the standard source format."""
     from infrastructure.toss.auth import load_access_token
-    from infrastructure.toss.get_buying_power import get_buying_power
-    from infrastructure.toss.get_holdings import get_holdings
+    from infrastructure.toss.rest.account import get_holdings
+    from infrastructure.toss.rest.orders import get_buying_power
 
     access_token = load_access_token()
     holdings_result = get_holdings(

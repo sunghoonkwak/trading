@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from typing import Any, Callable, ContextManager, Mapping, cast
-from urllib import error
+from urllib import error, request
 
 from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER, TossRateLimitManager
 
@@ -106,6 +106,74 @@ def request_json(
                 notify_func=notify_func,
             )
             raise RuntimeError(message) from exc
+
+
+def get_result(
+    *,
+    url: str,
+    access_token: str,
+    group: str,
+    action_name: str,
+    result_type: type,
+    timeout: float,
+    urlopen: Callable[..., object],
+    account_seq: int | None = None,
+) -> object:
+    """Issue a Toss GET request and validate the type of its ``result`` field."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    if account_seq is not None:
+        headers["X-Tossinvest-Account"] = str(account_seq)
+    api_request = request.Request(url, headers=headers, method="GET")
+    payload = request_json(
+        api_request,
+        group=group,
+        action_name=action_name,
+        timeout=timeout,
+        urlopen=urlopen,
+    )
+    result = payload.get("result")
+    if not isinstance(result, result_type):
+        if result_type is dict:
+            raise RuntimeError(f"Toss {action_name} response does not contain result object.")
+        if result_type is list:
+            raise RuntimeError(f"Toss {action_name} response does not contain result list.")
+        raise RuntimeError(f"Toss {action_name} response has unexpected result type.")
+    return result
+
+
+def post_json_result(
+    *,
+    url: str,
+    account_seq: int,
+    access_token: str,
+    body: dict[str, object],
+    group: str,
+    action_name: str,
+    timeout: float,
+    urlopen: Callable[..., object],
+) -> dict[str, object]:
+    """Issue an account-scoped Toss JSON POST request and return ``result``."""
+    api_request = request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "X-Tossinvest-Account": str(account_seq),
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    payload = request_json(
+        api_request,
+        group=group,
+        action_name=action_name,
+        timeout=timeout,
+        urlopen=urlopen,
+    )
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise RuntimeError(f"Toss {action_name} response does not contain result object.")
+    return result
 
 
 def _raise_invalid_success_response(

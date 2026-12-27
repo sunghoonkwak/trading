@@ -57,7 +57,7 @@ def fetch_toss_exchange_rate() -> Tuple[Optional[float], Optional[str]]:
     """Fetch the Toss USD/KRW rate used for Toss-only portfolio valuation."""
     try:
         from infrastructure.toss.auth import load_access_token
-        from infrastructure.toss.get_exchange_rate import get_exchange_rate
+        from infrastructure.toss.rest.market_info import get_exchange_rate
 
         result = get_exchange_rate(
             base_currency="USD",
@@ -112,7 +112,7 @@ def fetch_toss_prices(tickers: Iterable[str]) -> Dict[str, float]:
 
     try:
         from infrastructure.toss.auth import load_access_token
-        from infrastructure.toss.get_prices import get_prices
+        from infrastructure.toss.rest.market_data import get_prices
 
         access_token = load_access_token()
         prices: Dict[str, float] = {}

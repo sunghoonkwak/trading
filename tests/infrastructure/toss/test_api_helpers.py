@@ -46,7 +46,7 @@ class TossPortfolioApiTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_get_holdings_sends_account_header(self):
-        from infrastructure.toss.get_holdings import get_holdings
+        from infrastructure.toss.rest.account import get_holdings
 
         captured = {}
 
@@ -82,7 +82,7 @@ class TossPortfolioApiTest(unittest.TestCase):
         self.assertEqual(holdings["items"][0]["symbol"], "005930")
 
     def test_get_buying_power_sends_currency_and_account_header(self):
-        from infrastructure.toss.get_buying_power import get_buying_power
+        from infrastructure.toss.rest.orders import get_buying_power
 
         captured = {}
 
@@ -302,7 +302,7 @@ class TossAuthTest(unittest.TestCase):
 
 class TossOrderApiTest(unittest.TestCase):
     def test_create_order_preserves_fractional_market_sell_quantity(self):
-        from infrastructure.toss.create_order import create_order
+        from infrastructure.toss.rest.orders import create_order
 
         captured = {}
 
@@ -510,7 +510,7 @@ class TossOrderApiTest(unittest.TestCase):
         self.assertIn("Unsupported Toss order type", message)
 
     def test_cancel_order_posts_empty_json_body(self):
-        from infrastructure.toss.cancel_order import cancel_order
+        from infrastructure.toss.rest.orders import cancel_order
 
         captured = {}
 
@@ -541,7 +541,7 @@ class TossOrderApiTest(unittest.TestCase):
         self.assertEqual(result["orderId"], "cancel-order")
 
     def test_get_orders_sends_open_order_filters(self):
-        from infrastructure.toss.get_orders import get_orders
+        from infrastructure.toss.rest.orders import get_orders
 
         captured = {}
 
@@ -925,9 +925,9 @@ class TossRateLimitTest(unittest.TestCase):
         self.assertIn("must be a JSON object", notifications[0])
 
     def test_market_helpers_share_default_request_interval(self):
-        from infrastructure.toss.get_exchange_rate import get_exchange_rate
-        from infrastructure.toss.get_orderbook import get_orderbook
         from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER
+        from infrastructure.toss.rest.market_data import get_orderbook
+        from infrastructure.toss.rest.market_info import get_exchange_rate
 
         clock = FakeClock()
         manager = DEFAULT_RATE_LIMIT_MANAGER
