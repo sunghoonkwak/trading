@@ -41,6 +41,13 @@ class KISState:
     last_updated: datetime = field(default_factory=datetime.now)
 
 @dataclass
+class TossState:
+    ws_status: WebSocketStatus = WebSocketStatus.DISCONNECTED
+    last_error: Optional[str] = None
+    last_updated: datetime = field(default_factory=datetime.now)
+
+
+@dataclass
 class TelegramState:
     thread_status: ThreadStatus = ThreadStatus.NOT_STARTED
     bot_connected: bool = False
@@ -53,6 +60,7 @@ class SystemStateManager:
     _instance: Optional["SystemStateManager"] = None
     _lock = threading.Lock()
     _kis: KISState
+    _toss: TossState
     _telegram: TelegramState
 
     def __new__(cls):
@@ -60,6 +68,7 @@ class SystemStateManager:
             if cls._instance is None:
                 cls._instance = super(SystemStateManager, cls).__new__(cls)
                 cls._instance._kis = KISState()
+                cls._instance._toss = TossState()
                 cls._instance._telegram = TelegramState()
         return cls._instance
 
@@ -69,6 +78,13 @@ class SystemStateManager:
                 if hasattr(self._kis, k):
                     setattr(self._kis, k, v)
             self._kis.last_updated = datetime.now()
+
+    def update_toss(self, **kwargs):
+        with self._lock:
+            for k, v in kwargs.items():
+                if hasattr(self._toss, k):
+                    setattr(self._toss, k, v)
+            self._toss.last_updated = datetime.now()
 
     def update_telegram(self, **kwargs):
         with self._lock:
@@ -81,6 +97,10 @@ class SystemStateManager:
         with self._lock:
             return self._kis
 
+    def get_toss(self) -> TossState:
+        with self._lock:
+            return self._toss
+
     def get_telegram(self) -> TelegramState:
         with self._lock:
             return self._telegram
@@ -88,6 +108,7 @@ class SystemStateManager:
 _manager = SystemStateManager()
 
 def update_kis_state(**kwargs): _manager.update_kis(**kwargs)
+def update_toss_state(**kwargs): _manager.update_toss(**kwargs)
 def update_telegram_state(**kwargs): _manager.update_telegram(**kwargs)
 
 

@@ -27,7 +27,7 @@
   - `market_info.py`: `get_exchange_rate`, `get_kr_market_calendar`, `get_us_market_calendar`, `get_market_indicator_*`
   - `stocks.py`: `list_stocks`, `get_stock_*`, `get_rankings`, `get_investor_trading_rankings`, `get_sectors`, `get_sector_*`
   - `orders.py`: `create_order`, `modify_order`, `cancel_order`, `get_order`, `get_orders`, `get_buying_power`, `get_sellable_quantity`, `get_commissions`, `*_conditional_order*`
-- **WebSocket (`src/infrastructure/toss/ws/`)**: 아직 미구현 (현재 실시간 스트리밍은 KIS만 구현됨)
+- **WebSocket (`src/infrastructure/toss/ws/`)**: `client.py`(TLS 연결, 60초 `PING`, full-replace 구독, 선제/401/`auth-revoked` 토큰 갱신 재연결, 재연결 시 미체결 재동기화), `event_handler.py`(비동기 워커 큐 기반 `personal:order` 파싱, 중복 제거, 텔레그램 알림, 대시보드 미체결 동기화) — 1단계(`personal:order`) 연동 완료 (`TOSS_ENABLE_WS`로 제어 가능)
 
 ### 새 컨텍스트에서 반드시 지킬 아키텍처 제약
 
@@ -131,6 +131,6 @@
 
 다른 대화에서 이 문서를 참조해 작업을 시작할 때는 한 번에 모두 구현하지 말고 아래 단위로 쪼개 진행하는 것을 권장한다.
 
-1. [ ] **트랙 A (실시간성)**: `src/infrastructure/toss/ws/` 구현 + `personal:order` 이벤트의 텔레그램 알림·대시보드 미체결 자동 동기화 연결
+1. [x] **트랙 A (실시간성 — 1단계 `personal:order`)** ✅ 완료: `src/infrastructure/toss/ws/` (`client.py`, `event_handler.py`) 구현 + `personal:order` 이벤트의 텔레그램 알림·대시보드 미체결 자동 동기화·`/system_on`/`/system_off` 라이프사이클 연결 (2단계 시세 채널 `trade:us`/`trade:kr`는 추후 결정)
 2. [ ] **트랙 B (리포트/정산)**: `get_transactions()` 기반 토스 배당·이자·수수료·체결 요약 서비스 및 텔레그램 명령/일일 리포트 확장
 3. [x] **트랙 C (안정성/성능)** ✅ 완료: `rate_limit.py` 전역 간격 개선 + `client.py` `401` 토큰 자동 재발급 + `order_admin.py` 토스 미체결 페이징/정정/`OPG` + `get_us_market_calendar()` 리밸런싱 시간대 연동 + `get_stock_warnings()` 매수 유의사항 가드 + 영숫자 KRX 종목코드 판별 정리

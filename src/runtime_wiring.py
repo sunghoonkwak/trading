@@ -224,12 +224,52 @@ def wire_telegram_notification_adapters(*, display_module: Any) -> None:
         configure_alert_publisher,
         configure_warning_notifier,
     )
+    from infrastructure.toss.ws.event_handler import (
+        configure_notification_sender as configure_toss_ws_notification_sender,
+    )
     from interfaces.telegram.utils import send_notification
 
     configure_kis_event_notification_sender(send_notification)
     configure_kis_vendor_notification_sender(send_notification)
+    configure_toss_ws_notification_sender(send_notification)
     configure_alert_publisher(display_module.add_alert)
     configure_warning_notifier(send_notification)
+
+
+def build_toss_websocket_runtime(*, display_module: Any) -> tuple[Any, Any]:
+    """Compose the Toss WebSocket client and non-blocking personal:order handler."""
+    from infrastructure.system_state import WebSocketStatus, update_toss_state
+    from infrastructure.toss.ws import TossEventHandler, TossWebSocketClient
+    from interfaces.telegram.utils import send_notification
+
+    websocket_status_by_name = {
+        "connected": WebSocketStatus.CONNECTED,
+        "connecting": WebSocketStatus.CONNECTING,
+        "reconnecting": WebSocketStatus.RECONNECTING,
+        "disconnected": WebSocketStatus.DISCONNECTED,
+        "error": WebSocketStatus.ERROR,
+    }
+
+    def publish_toss_ws_state(status_name: str, error: str | None = None) -> None:
+        status = websocket_status_by_name.get(status_name)
+        if status is not None:
+            update_toss_state(
+                ws_status=status,
+                **({"last_error": error} if error else {}),
+            )
+
+    event_handler = TossEventHandler(
+        notification_sender=send_notification,
+        alert_publisher=display_module.add_alert,
+    )
+    ws_client = TossWebSocketClient(
+        on_message=event_handler.handle_frame,
+        on_reconnected=event_handler.schedule_open_order_sync,
+        on_state_change=publish_toss_ws_state,
+        on_alert=display_module.add_alert,
+        on_notification=send_notification,
+    )
+    return ws_client, event_handler
 
 
 def configure_kis_runtime_adapters(*, display_module: Any, trading_config: Any) -> None:

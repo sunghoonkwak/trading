@@ -80,7 +80,9 @@ approval key와 실시간 이벤트 파이프라인을 초기화합니다.
 
 ### `TradingSystem.initialize_toss`
 Toss 토큰 파일을 확인하고, 당일 유효 토큰이 없거나 만료 safety margin 안에
-있으면 새 토큰을 발급해 저장합니다.
+있으면 새 토큰을 발급해 저장합니다. `TOSS_ENABLE_WS`가 비활성화되지 않은 경우
+`infrastructure.toss.ws`의 `personal:order` WebSocket 클라이언트와 비동기 이벤트
+핸들러도 함께 시작합니다(`/system_off` 또는 기동 롤백 시 정상 종료).
 
 ### `TradingSystem.shutdown`
 KIS 웹소켓 중단, 텔레그램 세션 종료 등 모든 리소스를 순차적으로 해제합니다.

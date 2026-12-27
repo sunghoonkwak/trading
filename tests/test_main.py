@@ -983,3 +983,91 @@ def test_notify_startup_failure_sends_telegram_alert(monkeypatch):
     assert len(messages) == 1
     assert "Startup failure" in messages[0]
     assert "Toss" in messages[0]
+
+
+def test_initialize_toss_starts_websocket_and_runtime_off_stops_it(monkeypatch):
+    main = _load_main(monkeypatch)
+    events = []
+    system = main.TradingSystem()
+
+    fake_creds = types.ModuleType("infrastructure.credentials")
+    fake_creds.load_credentials = lambda **_kwargs: None
+    fake_toss_auth = types.ModuleType("infrastructure.toss.auth")
+    fake_toss_auth.configure_auth_configuration = lambda **_kwargs: None
+    fake_toss_auth.ensure_daily_token = lambda: "/tmp/TOSS_token.json"
+    fake_toss_auth.refresh_access_token = lambda _old=None: "refreshed"
+    fake_toss_client = types.ModuleType("infrastructure.toss.client")
+    fake_toss_client.configure_failure_notifier = lambda _fn: None
+    fake_toss_client.configure_token_refresher = lambda _fn: None
+    fake_telegram_utils = types.ModuleType("interfaces.telegram.utils")
+    fake_telegram_utils.send_notification = lambda _msg: None
+    fake_kis_worker = types.ModuleType("infrastructure.kis.worker")
+    fake_kis_worker.stop_kis_thread = lambda: events.append("stop_kis_thread")
+
+    monkeypatch.setitem(sys.modules, "infrastructure.credentials", fake_creds)
+    monkeypatch.setitem(sys.modules, "infrastructure.toss.auth", fake_toss_auth)
+    monkeypatch.setitem(sys.modules, "infrastructure.toss.client", fake_toss_client)
+    monkeypatch.setitem(sys.modules, "interfaces.telegram.utils", fake_telegram_utils)
+    monkeypatch.setitem(sys.modules, "infrastructure.kis.worker", fake_kis_worker)
+    monkeypatch.delenv("TOSS_ENABLE_WS", raising=False)
+
+    fake_ws = SimpleNamespace(
+        start=lambda: events.append("toss_ws_start") or True,
+        stop=lambda: events.append("toss_ws_stop"),
+    )
+    fake_handler = SimpleNamespace(
+        start=lambda: events.append("toss_handler_start"),
+        stop=lambda: events.append("toss_handler_stop"),
+    )
+    monkeypatch.setattr(
+        main.runtime_wiring,
+        "build_toss_websocket_runtime",
+        lambda **_kwargs: (fake_ws, fake_handler),
+    )
+
+    assert system.initialize_toss() is True
+    assert events == ["toss_handler_start", "toss_ws_start"]
+
+    system._runtime_running = True
+    result = system.stop_trading_runtime()
+
+    assert result.success is True
+    assert events == [
+        "toss_handler_start",
+        "toss_ws_start",
+        "toss_ws_stop",
+        "toss_handler_stop",
+        "stop_kis_thread",
+    ]
+
+
+def test_initialize_toss_skips_websocket_when_disabled(monkeypatch):
+    main = _load_main(monkeypatch)
+    system = main.TradingSystem()
+
+    fake_creds = types.ModuleType("infrastructure.credentials")
+    fake_creds.load_credentials = lambda **_kwargs: None
+    fake_toss_auth = types.ModuleType("infrastructure.toss.auth")
+    fake_toss_auth.configure_auth_configuration = lambda **_kwargs: None
+    fake_toss_auth.ensure_daily_token = lambda: "/tmp/TOSS_token.json"
+    fake_toss_auth.refresh_access_token = lambda _old=None: "refreshed"
+    fake_toss_client = types.ModuleType("infrastructure.toss.client")
+    fake_toss_client.configure_failure_notifier = lambda _fn: None
+    fake_toss_client.configure_token_refresher = lambda _fn: None
+    fake_telegram_utils = types.ModuleType("interfaces.telegram.utils")
+    fake_telegram_utils.send_notification = lambda _msg: None
+
+    monkeypatch.setitem(sys.modules, "infrastructure.credentials", fake_creds)
+    monkeypatch.setitem(sys.modules, "infrastructure.toss.auth", fake_toss_auth)
+    monkeypatch.setitem(sys.modules, "infrastructure.toss.client", fake_toss_client)
+    monkeypatch.setitem(sys.modules, "interfaces.telegram.utils", fake_telegram_utils)
+    monkeypatch.setenv("TOSS_ENABLE_WS", "false")
+
+    def fail_if_called(**_kwargs):
+        raise AssertionError("build_toss_websocket_runtime should not be called")
+
+    monkeypatch.setattr(main.runtime_wiring, "build_toss_websocket_runtime", fail_if_called)
+
+    assert system.initialize_toss() is True
+    assert system._toss_ws_client is None
+    assert system._toss_event_handler is None

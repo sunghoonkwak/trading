@@ -50,6 +50,10 @@ def is_kis_domestic_enabled() -> bool:
     return _env_value("KIS_ENABLE_DOMESTIC") in ENV_TRUE_VALUES
 
 
+def is_toss_websocket_enabled() -> bool:
+    return _env_value("TOSS_ENABLE_WS") not in ENV_FALSE_VALUES
+
+
 def strip_market_prefix(ticker: str) -> str:
     for prefix in _KIS_MARKET_PREFIXES:
         if ticker.startswith(prefix):

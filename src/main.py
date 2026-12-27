@@ -41,6 +41,8 @@ class TradingSystem:
         self._web_server_started = False
         self._scheduler_runner = None
         self._strategy_runtime = None
+        self._toss_ws_client = None
+        self._toss_event_handler = None
 
     def setup_logging(self):
         """Configures system-wide logging via LogManager."""
@@ -232,6 +234,22 @@ class TradingSystem:
             token_path = ensure_daily_token()
             logging.info(f"[Startup] Toss token ready: {token_path}")
             print("[Startup] ✓ Toss API token ready")
+
+            if trading_config.is_toss_websocket_enabled():
+                ws_client, event_handler = runtime_wiring.build_toss_websocket_runtime(
+                    display_module=display,
+                )
+                event_handler.start()
+                if not ws_client.start():
+                    event_handler.stop()
+                    logging.error("[Startup] Toss WebSocket initialization failed")
+                    print("[Startup] ✗ Toss WebSocket initialization failed")
+                    return False
+                self._toss_ws_client = ws_client
+                self._toss_event_handler = event_handler
+                print("[Startup] ✓ Toss WebSocket started")
+            else:
+                print("[Startup] - Toss WebSocket disabled via TOSS_ENABLE_WS")
             return True
         except Exception as e:
             logging.error(f"[Startup] Toss error: {e}")
@@ -389,6 +407,18 @@ class TradingSystem:
                 self._scheduler_runner = None
         except Exception as e:
             logging.warning("[Runtime] Scheduler stop skipped or failed: %s", e)
+        try:
+            if self._toss_ws_client is not None:
+                self._toss_ws_client.stop()
+                self._toss_ws_client = None
+        except Exception as e:
+            logging.warning("[Runtime] Toss WebSocket stop skipped or failed: %s", e)
+        try:
+            if self._toss_event_handler is not None:
+                self._toss_event_handler.stop()
+                self._toss_event_handler = None
+        except Exception as e:
+            logging.warning("[Runtime] Toss event handler stop skipped or failed: %s", e)
         try:
             from infrastructure.kis.worker import stop_kis_thread
             stop_kis_thread()

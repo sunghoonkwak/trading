@@ -16,5 +16,7 @@ This module is owned by the production composition root and is imported only by
   callbacks after bot startup.
 - `configure_kis_runtime_adapters()`: register KIS auth/WebSocket/worker state
   publishers, ticker subscriptions, and vendor hooks.
+- `build_toss_websocket_runtime()`: compose the Toss WebSocket client and
+  non-blocking `personal:order` event handler with Telegram/display/state hooks.
 - `build_portfolio_runner()`, `build_scheduler_runner()`, `build_web_app()`:
   compose the scheduler and FastAPI web dashboard with shared report helpers.
