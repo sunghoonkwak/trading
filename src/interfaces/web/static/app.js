@@ -517,8 +517,12 @@ function formatRangeWithRate(priceText, priceNum, prevClose) {
         return priceText;
     }
     const rate = ((priceNum - prevClose) / prevClose) * 100;
-    const sign = rate > 0 ? '+' : rate < 0 ? '-' : '';
-    return `${priceText}(${sign}${Math.abs(rate).toFixed(1)}%)`;
+    const rounded = Math.round(rate * 100) / 100;
+    if (rounded === 0) {
+        return `${priceText}(0.00%)`;
+    }
+    const sign = rounded > 0 ? '+' : '-';
+    return `${priceText}(${sign}${Math.abs(rounded).toFixed(2)}%)`;
 }
 
 function applyRangeCell(row, rangeText, prevClose) {

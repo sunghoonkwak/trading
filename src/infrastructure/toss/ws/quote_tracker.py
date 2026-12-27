@@ -94,8 +94,11 @@ def _format_signed_diff(diff: float, currency: str) -> str:
 
 
 def _format_signed_percent(rate: float, *, decimals: int = 2) -> str:
-    sign = "+" if rate > 0 else "-" if rate < 0 else ""
-    return f"{sign}{abs(rate):.{decimals}f}%"
+    rounded = round(rate, decimals)
+    if rounded == 0:
+        return f"{0.0:.{decimals}f}%"
+    sign = "+" if rounded > 0 else "-"
+    return f"{sign}{abs(rounded):.{decimals}f}%"
 
 
 def _format_timestamp_hms(raw_timestamp: Any) -> str:
@@ -544,7 +547,7 @@ class TossQuoteTracker:
         avg_price = self._avg_price_provider(state.symbol)
         if state.price is not None and avg_price is not None and avg_price > 0:
             pnl_rate = ((state.price - avg_price) / avg_price) * 100.0
-            pnl_col = _format_signed_percent(pnl_rate, decimals=1)
+            pnl_col = _format_signed_percent(pnl_rate, decimals=2)
         else:
             pnl_col = "-"
 

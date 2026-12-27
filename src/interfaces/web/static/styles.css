@@ -351,13 +351,13 @@ body {
 
 .quote-col-low,
 .quote-col-high {
-    width: 126px;
+    width: 136px;
     flex-shrink: 0;
     text-align: right;
 }
 
 .quote-col-pnl {
-    width: 66px;
+    width: 74px;
     flex-shrink: 0;
     text-align: right;
 }

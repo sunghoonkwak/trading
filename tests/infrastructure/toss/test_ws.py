@@ -913,7 +913,7 @@ def test_quote_tracker_warm_up_and_live_trade_updates_with_pnl_and_range():
     assert parts[2] == "26.00(150)"
     assert parts[3] == "+2.00(+8.33%)"
     assert parts[4] == "24.50~26.00"
-    assert parts[5] == "+13.0%"
+    assert parts[5] == "+13.04%"
 
     snapshots = {snap["ticker"]: snap["data"] for snap in tracker.get_snapshots()}
     assert "SOXL" in snapshots
