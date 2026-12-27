@@ -6,8 +6,13 @@ Invest Open API.
 ## Responsibilities
 
 - Returns `cashBuyingPower` as USD buying power for a strategy order.
-- Converts `StrategyOrder` values to Toss order-creation arguments.
-- Converts strategy `LOC` intent to Toss `LIMIT` with `timeInForce=CLS`.
+- Converts `StrategyOrder` values to Toss order-creation arguments and rejects
+  unsupported sides, non-positive quantities, negative prices, non-positive
+  `BUY` prices, and non-positive `LOC` prices before network calls.
+- Converts strategy `LOC` intent to Toss `LIMIT` with `timeInForce=CLS`, and
+  `LIMIT` `SELL` with `price=0` to `MARKET`.
+- Returns a correlation-aware `[AMBIGUOUS]` result when an order call times
+  out so strategy recovery can reconcile before retrying.
 - When `TOSS_ENABLE_BUY_WARNING_GUARD` is enabled, checks
   `GET /api/v1/stocks/{symbol}/warnings` before `BUY` orders and blocks
   liquidation, overheated, investment-warning/risk, or active VI stocks

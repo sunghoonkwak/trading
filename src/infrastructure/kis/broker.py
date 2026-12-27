@@ -106,8 +106,18 @@ def place_overseas_order(order: StrategyOrder) -> Tuple[bool, str]:
     """Place a single overseas stock order through KIS."""
     if not trading_config.is_kis_rest_api_enabled():
         return False, "KIS REST API is disabled"
+    if order.side not in {OrderSide.BUY, OrderSide.SELL}:
+        return False, f"Unsupported KIS order side: {order.side!r}"
     if order.order_type not in _ORDER_TYPE_TO_KIS:
         return False, f"Unsupported KIS order type: {order.order_type!r}"
+    if order.quantity <= 0:
+        return False, "KIS order quantity must be positive."
+    if order.price < 0:
+        return False, "KIS order price cannot be negative."
+    if order.order_type == ORDER_TYPE_LOC and order.price <= 0:
+        return False, "KIS LOC order requires a positive limit price."
+    if order.side == OrderSide.BUY and order.price <= 0:
+        return False, "KIS BUY order requires a positive limit price."
 
     try:
         trenv = _get_kis_auth().getTREnv()

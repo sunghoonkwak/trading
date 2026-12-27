@@ -9,7 +9,7 @@ from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
 from infrastructure import trading_configuration as trading_config
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import load_access_token
-from infrastructure.toss.client import parse_toss_float
+from infrastructure.toss.client import TossTimeoutError, parse_toss_float
 from infrastructure.toss.rest.orders import create_order, get_buying_power
 from infrastructure.toss.rest.stocks import get_stock_warnings
 
@@ -60,8 +60,18 @@ def get_orderable_usd(symbol: str, order_price: float) -> float:
 
 
 def _order_payload(order: StrategyOrder) -> Dict[str, str]:
+    if order.side not in {OrderSide.BUY, OrderSide.SELL}:
+        raise ValueError(f"Unsupported Toss order side: {order.side!r}")
     if order.order_type not in {ORDER_TYPE_LIMIT, ORDER_TYPE_LOC}:
         raise ValueError(f"Unsupported Toss order type: {order.order_type!r}")
+    if order.quantity <= 0:
+        raise ValueError("Toss order quantity must be positive.")
+    if order.price < 0:
+        raise ValueError("Toss order price cannot be negative.")
+    if order.order_type == ORDER_TYPE_LOC and order.price <= 0:
+        raise ValueError("Toss LOC order requires a positive limit price.")
+    if order.side == OrderSide.BUY and order.price <= 0:
+        raise ValueError("Toss BUY order requires a positive limit price.")
 
     side = "BUY" if order.side == OrderSide.BUY else "SELL"
     payload = {
@@ -77,8 +87,6 @@ def _order_payload(order: StrategyOrder) -> Dict[str, str]:
         payload["order_type"] = "MARKET"
 
     if order.order_type == ORDER_TYPE_LOC:
-        if order.price <= 0:
-            raise ValueError("Toss LOC order requires a positive limit price.")
         payload["order_type"] = "LIMIT"
         payload["time_in_force"] = "CLS"
 
@@ -107,6 +115,13 @@ def place_order(order: StrategyOrder) -> Tuple[bool, str]:
             **payload,
         )
         return True, "Success"
+    except (TossTimeoutError, TimeoutError):
+        error_msg = (
+            f"[AMBIGUOUS] execution timed out for {order.symbol}; "
+            f"correlation_id={order.correlation_id or 'unassigned'}"
+        )
+        logging.error("[Toss] %s", error_msg)
+        return False, error_msg
     except Exception as exc:
         logging.error("[Toss] Strategy order failed for %s: %s", order.symbol, exc)
         return False, str(exc)

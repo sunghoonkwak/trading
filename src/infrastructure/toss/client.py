@@ -14,6 +14,10 @@ _token_refresher: Callable[[str | None], str] | None = None
 _RETRYABLE_AUTH_ERROR_CODES = frozenset({"expired-token", "token-revoked"})
 
 
+class TossTimeoutError(RuntimeError):
+    """Raised when a Toss HTTP request or response read times out."""
+
+
 def configure_failure_notifier(notifier: Callable[[str], None] | None) -> None:
     """Inject best-effort notification delivery from the composition root."""
     global _failure_notifier
@@ -149,6 +153,21 @@ def request_json(
             )
             rate_limiter.sleep(delay)
             attempt += 1
+        except TimeoutError as exc:
+            logging.info(
+                "[TossAPI] timeout group=%s action=%s reason=%s",
+                group,
+                action_name,
+                exc,
+            )
+            message = f"Toss {action_name} request timed out: {exc}"
+            _send_failure_notification(
+                group=group,
+                action_name=action_name,
+                message=message,
+                notify_func=notify_func,
+            )
+            raise TossTimeoutError(message) from exc
         except error.URLError as exc:
             logging.info(
                 "[TossAPI] transport_error group=%s action=%s reason=%s",
@@ -163,6 +182,8 @@ def request_json(
                 message=message,
                 notify_func=notify_func,
             )
+            if isinstance(exc.reason, TimeoutError):
+                raise TossTimeoutError(message) from exc
             raise RuntimeError(message) from exc
 
 

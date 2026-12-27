@@ -773,7 +773,7 @@ def test_place_overseas_order_maps_strategy_order(monkeypatch):
 
 
 def test_place_overseas_order_uses_limit_price_for_zero_price_sell(monkeypatch):
-    from domain.strategy.constants import ORDER_TYPE_LOC
+    from domain.strategy.constants import ORDER_TYPE_LIMIT
 
     calls = {}
     order = StrategyOrder(
@@ -781,7 +781,7 @@ def test_place_overseas_order_uses_limit_price_for_zero_price_sell(monkeypatch):
         side=OrderSide.SELL,
         quantity=2,
         price=0,
-        order_type=ORDER_TYPE_LOC,
+        order_type=ORDER_TYPE_LIMIT,
     )
 
     monkeypatch.setattr(
@@ -806,6 +806,49 @@ def test_place_overseas_order_uses_limit_price_for_zero_price_sell(monkeypatch):
     assert calls["ord_dv"] == "sell"
     assert calls["ovrs_ord_unpr"] == "0.01"
     assert calls["ord_dvsn"] == "00"
+
+
+@pytest.mark.parametrize(
+    ("order", "expected_fragment"),
+    [
+        (
+            StrategyOrder("BIL", OrderSide.SELL, 2, 0.0, order_type="LOC"),
+            "LOC order requires a positive limit price",
+        ),
+        (
+            StrategyOrder("TQQQ", OrderSide.BUY, 2, 0.0, order_type="LIMIT"),
+            "BUY order requires a positive limit price",
+        ),
+        (
+            StrategyOrder("TQQQ", OrderSide.SELL, 2, -1.0, order_type="LIMIT"),
+            "price cannot be negative",
+        ),
+        (
+            StrategyOrder("TQQQ", OrderSide.HOLD, 2, 10.0, order_type="LIMIT"),
+            "Unsupported KIS order side",
+        ),
+        (
+            StrategyOrder("TQQQ", OrderSide.BUY, 0, 10.0, order_type="LIMIT"),
+            "quantity must be positive",
+        ),
+    ],
+)
+def test_place_overseas_order_rejects_invalid_order_semantics(
+    monkeypatch, order, expected_fragment
+):
+    monkeypatch.setenv("KIS_ENABLE_REST_API", "true")
+    monkeypatch.setattr(
+        kis_broker,
+        "_get_kis_auth",
+        lambda: (_ for _ in ()).throw(
+            AssertionError("invalid order must not authenticate")
+        ),
+    )
+
+    success, message = kis_broker.place_overseas_order(order)
+
+    assert success is False
+    assert expected_fragment in message
 
 
 def test_place_overseas_order_reports_timeout(monkeypatch):

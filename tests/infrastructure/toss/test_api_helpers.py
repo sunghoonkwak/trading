@@ -561,6 +561,117 @@ class TossOrderApiTest(unittest.TestCase):
         self.assertFalse(success)
         self.assertIn("Unsupported Toss order type", message)
 
+    def test_toss_broker_rejects_invalid_order_semantics_without_request(self):
+        from domain.strategy.base import OrderSide, StrategyOrder
+        from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
+        from infrastructure.toss import broker as toss_broker
+
+        invalid_cases = [
+            (
+                StrategyOrder("AAPL", OrderSide.BUY, 1, 0.0, order_type=ORDER_TYPE_LIMIT),
+                "BUY order requires a positive limit price",
+            ),
+            (
+                StrategyOrder("AAPL", OrderSide.SELL, 1, 0.0, order_type=ORDER_TYPE_LOC),
+                "LOC order requires a positive limit price",
+            ),
+            (
+                StrategyOrder("AAPL", OrderSide.SELL, 1, -5.0, order_type=ORDER_TYPE_LIMIT),
+                "price cannot be negative",
+            ),
+            (
+                StrategyOrder("AAPL", OrderSide.HOLD, 1, 100.0, order_type=ORDER_TYPE_LIMIT),
+                "Unsupported Toss order side",
+            ),
+            (
+                StrategyOrder("AAPL", OrderSide.BUY, 0, 100.0, order_type=ORDER_TYPE_LIMIT),
+                "quantity must be positive",
+            ),
+        ]
+
+        original_load = toss_broker.load_access_token
+        try:
+            toss_broker.load_access_token = lambda: self.fail(
+                "invalid order must not load a Toss token"
+            )
+            for order, expected in invalid_cases:
+                success, message = toss_broker.place_order(order)
+                self.assertFalse(success)
+                self.assertIn(expected, message)
+        finally:
+            toss_broker.load_access_token = original_load
+
+    def test_toss_broker_reports_ambiguous_on_timeout(self):
+        from domain.strategy.base import OrderSide, StrategyOrder
+        from domain.strategy.constants import ORDER_TYPE_LIMIT
+        from infrastructure.toss import broker as toss_broker
+        from infrastructure.toss.client import TossTimeoutError
+
+        original_load = toss_broker.load_access_token
+        original_account = toss_broker.get_default_account_seq
+        original_create_order = toss_broker.create_order
+        try:
+            toss_broker.load_access_token = lambda: "access-token"
+            toss_broker.get_default_account_seq = lambda _token: 3
+
+            def raise_timeout(**_kwargs):
+                raise TossTimeoutError("Toss create order request timed out")
+
+            toss_broker.create_order = raise_timeout
+            success, message = toss_broker.place_order(
+                StrategyOrder(
+                    symbol="AAPL",
+                    side=OrderSide.BUY,
+                    quantity=1,
+                    price=185.0,
+                    order_type=ORDER_TYPE_LIMIT,
+                    correlation_id="corr-123",
+                )
+            )
+        finally:
+            toss_broker.load_access_token = original_load
+            toss_broker.get_default_account_seq = original_account
+            toss_broker.create_order = original_create_order
+
+        self.assertFalse(success)
+        self.assertTrue(message.startswith("[AMBIGUOUS]"))
+        self.assertIn("corr-123", message)
+
+    def test_toss_client_raises_timeout_error_on_read_and_urlerror_timeout(self):
+        from infrastructure.toss.client import TossTimeoutError, request_json
+
+        class _TimedOutResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                raise TimeoutError("timed out reading body")
+
+        api_req = request.Request("https://example.test/api/v1/orders", method="POST")
+
+        with self.assertRaises(TossTimeoutError):
+            request_json(
+                api_req,
+                group="ORDER",
+                action_name="create order",
+                timeout=1.0,
+                urlopen=lambda _req, timeout: _TimedOutResponse(),
+            )
+
+        with self.assertRaises(TossTimeoutError):
+            request_json(
+                api_req,
+                group="ORDER",
+                action_name="create order",
+                timeout=1.0,
+                urlopen=lambda _req, timeout: (_ for _ in ()).throw(
+                    error.URLError(TimeoutError("connect timed out"))
+                ),
+            )
+
     def test_cancel_order_posts_empty_json_body(self):
         from infrastructure.toss.rest.orders import cancel_order
 
