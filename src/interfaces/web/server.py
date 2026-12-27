@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from application.ports import OrderControlService
+from domain.order_formatting import extract_order_id, mask_order_id
 from domain.portfolio.processing import PortfolioProcessor
 
 
@@ -388,19 +389,6 @@ async def trigger_order_report(background_tasks: BackgroundTasks):
 
 def _cancel_order_sync(order_id: str):
     """Synchronously cancel an order by ID."""
-    def mask_order_id(value):
-        value = str(value)
-        if len(value) <= 12:
-            return value
-        return f"{value[:6]}...{value[-6:]}"
-
-    def first_order_id(row_lower):
-        for key in ("odno", "ord_no", "orderid"):
-            value = row_lower.get(key)
-            if value is not None and str(value).strip() and str(value) != "nan":
-                return str(value)
-        return ""
-
     try:
         df, _, _, _ = _require_dependencies().order_service.fetch_open_orders()
         if df.empty:
@@ -415,7 +403,7 @@ def _cancel_order_sync(order_id: str):
         market = None
         for _, row in df.iterrows():
             row_lower = {k.lower(): v for k, v in row.items()}
-            odno = first_order_id(row_lower)
+            odno = extract_order_id(row_lower)
             if str(odno) == str(order_id):
                 target_order = row
                 market = row.get('_market', 'US')

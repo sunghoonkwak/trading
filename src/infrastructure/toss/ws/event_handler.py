@@ -16,9 +16,14 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
+from domain.order_formatting import (
+    format_iso_order_time,
+    format_order_quantity,
+    format_toss_side_label,
+    mask_order_id,
+)
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
@@ -85,25 +90,8 @@ class ParsedTossOrderEvent:
         )
 
 
-def _mask_order_id(order_id: str) -> str:
-    if len(order_id) <= 12:
-        return order_id
-    return f"{order_id[:6]}...{order_id[-6:]}"
-
-
-def _format_decimal_qty(value: Any) -> str:
-    if value is None:
-        return "0"
-    text = str(value).strip()
-    if not text:
-        return "0"
-    try:
-        parsed = Decimal(text)
-    except (InvalidOperation, ValueError):
-        return text
-    if parsed == parsed.to_integral_value():
-        return str(parsed.quantize(Decimal("1")))
-    return format(parsed.normalize(), "f")
+_mask_order_id = mask_order_id
+_format_decimal_qty = format_order_quantity
 
 
 def _format_price(
@@ -141,28 +129,19 @@ def _format_price(
 
 
 def _format_side_label(side: str, order_type: str, time_in_force: str) -> str:
-    base_side = "Buy" if side.upper() == "BUY" else "Sell" if side.upper() == "SELL" else side
-    ot = order_type.upper()
-    tif = time_in_force.upper()
-    if ot == "LIMIT" and tif == "CLS":
-        return f"LOC {base_side}"
-    if ot == "MARKET" and tif == "CLS":
-        return f"MOC {base_side}"
-    if tif == "OPG":
-        return f"OPG {base_side}"
-    if ot == "MARKET":
-        return f"Market {base_side}"
-    return base_side
+    return format_toss_side_label(
+        side,
+        order_type,
+        time_in_force,
+        include_market=True,
+    )
 
 
 def _format_event_time(ordered_at: str, canceled_at: Optional[str]) -> str:
     for candidate in (canceled_at, ordered_at):
-        if not candidate:
-            continue
-        try:
-            return datetime.fromisoformat(candidate).strftime("%H:%M:%S")
-        except ValueError:
-            continue
+        formatted = format_iso_order_time(candidate)
+        if formatted:
+            return formatted
     return datetime.now().strftime("%H:%M:%S")
 
 

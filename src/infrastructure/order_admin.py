@@ -2,12 +2,18 @@
 """Infrastructure adapter for cross-broker open-order administration."""
 
 import logging
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
 
+from domain.order_formatting import (
+    first_present_value,
+    format_iso_order_time,
+    format_order_quantity,
+    mask_order_id,
+    toss_order_label_from_row,
+)
 from domain.portfolio.symbols import is_kr_asset
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, clear_order_states, update_order_state
@@ -105,70 +111,11 @@ def _fetch_toss_open_orders() -> pd.DataFrame:
     return df_toss
 
 
-def _first_present(*values, default=None):
-    for value in values:
-        if value is None or pd.isna(value):
-            continue
-        if isinstance(value, str) and value.strip() in {"", "Unknown", "nan", "None"}:
-            continue
-        return value
-    return default
-
-
-def _format_order_quantity(value) -> str:
-    """Preserve broker fractional quantities while keeping whole shares compact."""
-    if value is None or pd.isna(value):
-        return "0"
-
-    text = str(value).strip()
-    if not text:
-        return "0"
-
-    try:
-        quantity = Decimal(text)
-    except (InvalidOperation, ValueError):
-        return text
-
-    if quantity == quantity.to_integral_value():
-        return str(quantity.quantize(Decimal("1")))
-
-    return format(quantity.normalize(), "f")
-
-
-def _toss_order_label(row_l: Dict[str, Any]) -> str:
-    order_type = str(row_l.get("ordertype", row_l.get("order_type", ""))).upper()
-    time_in_force = str(row_l.get("timeinforce", row_l.get("time_in_force", ""))).upper()
-    if order_type == "LIMIT" and time_in_force == "CLS":
-        return "LOC"
-    if order_type == "MARKET" and time_in_force == "CLS":
-        return "MOC"
-    if time_in_force == "OPG":
-        return "OPG"
-    return order_type
-
-
-def _mask_order_id(value):
-    value = str(value)
-    if len(value) <= 12:
-        return value
-    return f"{value[:6]}...{value[-6:]}"
-
-
-def _format_iso_order_time(value) -> Optional[str]:
-    if value is None or pd.isna(value):
-        return None
-
-    text = str(value).strip()
-    if not text:
-        return None
-
-    try:
-        return datetime.fromisoformat(text).strftime("%H:%M:%S")
-    except ValueError:
-        if "T" in text:
-            time_part = text.split("T", 1)[1]
-            return time_part[:8] if len(time_part) >= 8 else None
-        return None
+_first_present = first_present_value
+_format_order_quantity = format_order_quantity
+_toss_order_label = toss_order_label_from_row
+_mask_order_id = mask_order_id
+_format_iso_order_time = format_iso_order_time
 
 
 def _format_kis_order_time(row_l: Dict[str, Any]) -> Optional[str]:

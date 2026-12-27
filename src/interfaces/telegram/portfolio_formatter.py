@@ -1,10 +1,14 @@
 """Telegram presentation helpers for portfolio application results."""
 
 from collections.abc import Callable
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from application.ports import MarketPriceReader
+from domain.order_formatting import (
+    first_present_value,
+    format_order_quantity,
+    toss_order_label_from_row,
+)
 from domain.portfolio.symbols import is_kr_asset
 
 
@@ -271,40 +275,9 @@ def format_placed_orders(
             return default
         return default if number != number else number
 
-    def first_value(*values):
-        for value in values:
-            if value is None:
-                continue
-            if isinstance(value, float) and value != value:
-                continue
-            if isinstance(value, str) and value.strip() in {"", "Unknown", "nan", "None"}:
-                continue
-            return value
-        return None
-
-    def format_quantity(value):
-        value = first_value(value, 0)
-        text = str(value).strip()
-        try:
-            quantity = Decimal(text)
-        except (InvalidOperation, ValueError):
-            return text
-        if quantity == quantity.to_integral_value():
-            return str(quantity.quantize(Decimal("1")))
-        return format(quantity.normalize(), "f")
-
-    def toss_order_label(row_lower):
-        order_type = str(row_lower.get("ordertype", row_lower.get("order_type", ""))).upper()
-        time_in_force = str(
-            row_lower.get("timeinforce", row_lower.get("time_in_force", ""))
-        ).upper()
-        if order_type == "LIMIT" and time_in_force == "CLS":
-            return "LOC"
-        if order_type == "MARKET" and time_in_force == "CLS":
-            return "MOC"
-        if time_in_force == "OPG":
-            return "OPG"
-        return order_type
+    first_value = first_present_value
+    format_quantity = format_order_quantity
+    toss_order_label = toss_order_label_from_row
 
     def row_to_order(row):
         market = row.get("_market", "US")
