@@ -235,7 +235,7 @@ def format_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
     unmatched_funding: list[dict] = []
     for item in top_funding_results:
         broker_key = item.get("broker") if isinstance(item, dict) else None
-        if broker_key in broker_names:
+        if isinstance(broker_key, str) and broker_key in broker_names:
             routed_funding.setdefault(broker_key, []).append(item)
         elif broker_key is None and len(broker_names) == 1:
             routed_funding.setdefault(broker_names[0], []).append(item)
