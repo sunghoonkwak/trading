@@ -113,7 +113,7 @@ def main() -> None:
     parser.add_argument("--quantity")
     parser.add_argument("--price")
     parser.add_argument("--order-amount")
-    parser.add_argument("--time-in-force", choices=("DAY", "CLS"))
+    parser.add_argument("--time-in-force", choices=("DAY", "CLS", "OPG"))
     parser.add_argument("--client-order-id")
     parser.add_argument("--confirm-high-value-order", action="store_true")
     parser.add_argument("--execute", action="store_true", help="Actually submit the order")

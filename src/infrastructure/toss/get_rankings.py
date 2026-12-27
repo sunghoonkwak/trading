@@ -66,3 +66,34 @@ def get_rankings(
             group="RANKING",
         ),
     )
+
+
+def get_investor_trading_rankings(
+    *,
+    access_token: str,
+    count: int | None = None,
+    base_url: str = DEFAULT_BASE_URL,
+    timeout: float = DEFAULT_TIMEOUT,
+    urlopen: Callable[..., object] = request.urlopen,
+) -> dict[str, object]:
+    """Return KR foreign, institutional, and individual net buy/sell rankings."""
+    params: dict[str, object] = {}
+    if count is not None:
+        if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 100:
+            raise ValueError("count must be an integer between 1 and 100.")
+        params["count"] = count
+
+    query = f"?{parse.urlencode(params)}" if params else ""
+    url = f"{base_url.rstrip('/')}/api/v1/rankings/investor-trading{query}"
+    return cast(
+        dict[str, object],
+        _get_payload(
+            url=url,
+            access_token=access_token,
+            timeout=timeout,
+            urlopen=urlopen,
+            result_type=dict,
+            name="investor trading rankings",
+            group="RANKING",
+        ),
+    )

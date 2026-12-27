@@ -9,7 +9,7 @@ from urllib import parse, request
 from infrastructure.toss.auth import DEFAULT_BASE_URL, DEFAULT_TIMEOUT
 from infrastructure.toss.get_orderbook import _get_payload
 
-_KR_SYMBOL_PATTERN = re.compile(r"[0-9]{6}")
+_KR_SYMBOL_PATTERN = re.compile(r"(?=.*[0-9])[A-Za-z0-9]{6}")
 
 
 def get_stock_investor_trading(
@@ -146,7 +146,7 @@ def _get_stock_trading_trend(
 ) -> dict[str, object]:
     symbol = symbol.strip()
     if not _KR_SYMBOL_PATTERN.fullmatch(symbol):
-        raise ValueError("symbol must be a six-digit Korean stock code.")
+        raise ValueError("symbol must be a six-character KRX stock code.")
     if count is not None:
         if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 100:
             raise ValueError("count must be an integer between 1 and 100.")
