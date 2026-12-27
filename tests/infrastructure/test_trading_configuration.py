@@ -24,6 +24,23 @@ def test_market_prefix_helpers_use_shared_market_mapping(monkeypatch):
     assert trading_config.get_kis_market_prefix("DNYSIBM") == "DNYSIBM"
 
 
+def test_us_exchange_aliases_stay_aligned_across_config_and_kis_constants(monkeypatch):
+    from infrastructure import trading_configuration as trading_config
+    from infrastructure.kis.constants import EXCHANGE_CODE_MAP, US_EXCHANGE_CODES
+
+    assert US_EXCHANGE_CODES == frozenset(
+        {"NAS", "NASD", "NASDAQ", "NYS", "NYSE", "AMS", "AMEX"}
+    )
+    for alias in US_EXCHANGE_CODES:
+        assert alias in EXCHANGE_CODE_MAP
+        monkeypatch.setattr(
+            trading_config,
+            "CONFIG",
+            {"KR": [], "US": [{"ticker": "TEST", "name": "Test", "market": alias}]},
+        )
+        assert trading_config.get_kis_exchange_code("TEST") in {"NAS", "NYS", "AMS"}
+
+
 def test_event_message_json_preserves_message_text():
     from interfaces.web import server as web_server
 

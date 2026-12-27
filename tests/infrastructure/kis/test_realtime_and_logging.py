@@ -22,7 +22,12 @@ def _load_event_handler(monkeypatch):
     fake_trading_config.strip_market_prefix = lambda value: value
     fake_ws_parser = types.ModuleType("infrastructure.kis.ws_parser")
     fake_ws_parser.mask_dict_for_log = lambda value: value
+    fake_kis_constants = types.ModuleType("infrastructure.kis.constants")
+    fake_kis_constants.US_EXCHANGE_CODES = frozenset(
+        {"NAS", "NASD", "NASDAQ", "NYS", "NYSE", "AMS", "AMEX"}
+    )
     fake_kis.ws_parser = fake_ws_parser
+    fake_kis.constants = fake_kis_constants
     fake_infrastructure.kis = fake_kis
     fake_order_admin = types.ModuleType("infrastructure.order_admin")
     fake_order_admin.sync_open_orders = lambda: None
@@ -36,6 +41,7 @@ def _load_event_handler(monkeypatch):
         "infrastructure.trading_configuration",
         fake_trading_config,
     )
+    monkeypatch.setitem(sys.modules, "infrastructure.kis.constants", fake_kis_constants)
     monkeypatch.setitem(sys.modules, "infrastructure.kis.ws_parser", fake_ws_parser)
     monkeypatch.setitem(sys.modules, "infrastructure.order_admin", fake_order_admin)
 

@@ -5,6 +5,7 @@ from collections import OrderedDict
 from datetime import datetime
 from threading import Lock, Thread
 from typing import NotRequired, TypedDict
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -12,6 +13,7 @@ from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
 from infrastructure.event_pipe import print_viewer
+from infrastructure.kis.constants import US_EXCHANGE_CODES
 from infrastructure.kis.ws_parser import mask_dict_for_log
 from infrastructure.order_admin import sync_open_orders
 from infrastructure.text_format import format_number, get_fixed_width
@@ -74,6 +76,8 @@ class _MarketState(TypedDict):
     vol: float
     time: str
     sign_str: NotRequired[str]
+    low: NotRequired[float]
+    high: NotRequired[float]
 
 
 class _MarketStateUpdate(TypedDict, total=False):
@@ -85,6 +89,64 @@ class _MarketStateUpdate(TypedDict, total=False):
     vol: float
     time: str
     sign_str: str
+    low: float
+    high: float
+
+
+def _format_mkt_message(
+    *,
+    name: str,
+    ticker: str,
+    price: float,
+    vol: float,
+    change: float,
+    rate: float,
+    sign_str: str = "",
+    low: float = 0.0,
+    high: float = 0.0,
+    decimals: int = 0,
+) -> str:
+    """Format 6-column MKT line aligned with Toss WS and Web UI:
+    ``Name|Ticker|Last(Vol)|Diff(Rate%)|Low~High|MyPnL%``
+    """
+    fixed_name = get_fixed_width(name, 20)
+    fmt = f",.{decimals}f" if decimals > 0 else ","
+
+    if price > 0:
+        price_val = int(price) if decimals == 0 else price
+        price_s = format(price_val, fmt)
+        vol_s = format(int(vol), ",") if vol > 0 else ""
+        last_col = f"{price_s}({vol_s})" if vol_s else price_s
+    else:
+        last_col = "---"
+
+    if price > 0:
+        clean_sign = sign_str.strip()
+        if clean_sign == "+" or (not clean_sign and change > 0):
+            prefix = "+"
+        elif clean_sign == "-" or (not clean_sign and change < 0):
+            prefix = "-"
+        else:
+            prefix = ""
+        diff_val = int(abs(change)) if decimals == 0 else abs(change)
+        diff_s = (
+            f"{prefix}{format(diff_val, fmt)}"
+            if prefix
+            else format(0 if decimals == 0 else 0.0, fmt)
+        )
+        rate_s = f"{prefix}{abs(rate):.2f}%" if prefix else "0.00%"
+        diff_col = f"{diff_s}({rate_s})"
+    else:
+        diff_col = "---"
+
+    if low > 0 and high > 0:
+        low_val = int(low) if decimals == 0 else low
+        high_val = int(high) if decimals == 0 else high
+        range_col = f"{format(low_val, fmt)}~{format(high_val, fmt)}"
+    else:
+        range_col = "---"
+
+    return f"{fixed_name}|{ticker:<6}|{last_col}|{diff_col}|{range_col}|-"
 
 
 def _is_duplicate_order_event(tr_id: str, row) -> bool:
@@ -150,14 +212,18 @@ def _handle_domestic_market(tr_id: str, row) -> bool:
     elif tr_id == "H0UNCNT0":
         try:
             sign = row['PRDY_VRSS_SIGN']
-            state.update({
+            update_kr: _MarketStateUpdate = {
                 'time': row['STCK_CNTG_HOUR'],
                 'price': int(float(row['STCK_PRPR'])),
                 'vol': int(float(row['CNTG_VOL'])),
                 'change': int(float(row['PRDY_VRSS'])),
                 'rate': float(row['PRDY_CTRT']),
                 'sign_str': "+" if sign in ['1', '2'] else "-" if sign in ['4', '5'] else " ",
-            })
+            }
+            if 'STCK_LWPR' in row and 'STCK_HGPR' in row:
+                update_kr['low'] = int(float(row['STCK_LWPR']))
+                update_kr['high'] = int(float(row['STCK_HGPR']))
+            state.update(update_kr)
             level = "INFO"
         except:
             return True
@@ -166,20 +232,18 @@ def _handle_domestic_market(tr_id: str, row) -> bool:
     if not cfg:
         return True
 
-    name = cfg.get("name", "Unknown")
-    fixed_name = get_fixed_width(name, 20)
-    bid_s = format(state.get('bid', 0), ",")
-    ask_s = format(state.get('ask', 0), ",")
-    price_v = state.get('price', 0)
-    price_s = format(price_v, ",") if price_v > 0 else "-------"
-    vol_s = format(state.get('vol', 0), ",")
-    diff_s = format(state.get('change', 0), ',')
-
-    msg = (f"{fixed_name}|{code:<6}|"
-           f"{bid_s:>9}|"
-           f"{price_s:>9}({vol_s:>6})|"
-           f"{diff_s:>6}({state.get('rate', 0.0):>5.2f}%)|"
-           f"{ask_s:>9}")
+    msg = _format_mkt_message(
+        name=cfg.get("name", "Unknown"),
+        ticker=code,
+        price=state.get('price', 0),
+        vol=state.get('vol', 0),
+        change=state.get('change', 0),
+        rate=state.get('rate', 0.0),
+        sign_str=state.get('sign_str', ""),
+        low=state.get('low', 0),
+        high=state.get('high', 0),
+        decimals=0,
+    )
     print_viewer("MKT", level, msg)
     return True
 
@@ -233,6 +297,9 @@ def _handle_overseas_market(tr_id: str, row) -> bool:
                 update['bid'] = float(row['PBID'])
             if 'PASK' in row:
                 update['ask'] = float(row['PASK'])
+            if 'LOW' in row and 'HIGH' in row:
+                update['low'] = float(row['LOW'])
+                update['high'] = float(row['HIGH'])
             sign = row.get('SIGN', '3')
             update['sign_str'] = "+" if sign in ['1', '2'] else "-" if sign in ['4', '5'] else " "
             state.update(update)
@@ -244,22 +311,18 @@ def _handle_overseas_market(tr_id: str, row) -> bool:
     if not cfg:
         return True
 
-    name = cfg.get("name", "Unknown")
-    fixed_name = get_fixed_width(name, 20)
-    display_code = strip_market_prefix(code)
-    bid_s = format(state.get('bid', 0.0), ",.2f") if state.get('bid', 0) > 0 else "0"
-    ask_s = format(state.get('ask', 0.0), ",.2f") if state.get('ask', 0) > 0 else "0"
-    price_v = state.get('price', 0.0)
-    price_s = format(price_v, ",.2f") if price_v > 0 else "-------"
-    vol_v = state.get('vol', 0.0)
-    vol_s = format(vol_v, ",.0f") if vol_v > 0 else "0"
-    diff_s = format(state.get('change', 0.0), ',.2f')
-
-    msg = (f"{fixed_name}|{display_code:<6}|"
-           f"{bid_s:>9}|"
-           f"{price_s:>9}({vol_s:>6})|"
-           f"{diff_s:>6}({state.get('rate', 0.0):>5.2f}%)|"
-           f"{ask_s:>9}")
+    msg = _format_mkt_message(
+        name=cfg.get("name", "Unknown"),
+        ticker=strip_market_prefix(code),
+        price=state.get('price', 0.0),
+        vol=state.get('vol', 0.0),
+        change=state.get('change', 0.0),
+        rate=state.get('rate', 0.0),
+        sign_str=state.get('sign_str', ""),
+        low=state.get('low', 0.0),
+        high=state.get('high', 0.0),
+        decimals=2,
+    )
     print_viewer("MKT", level, msg)
     return True
 
@@ -349,9 +412,9 @@ def _handle_overseas_order(tr_id: str, row) -> bool:
         time_v = str(row.get('STCK_CNTG_HOUR', '000000')).strip()
 
         if not time_v or time_v in ["0", "000000"]:
-            if cfg and cfg.get('market') in ['NASDAQ', 'NYSE', 'AMEX']:
-                from datetime import timedelta
-                time_s = (datetime.now() - timedelta(hours=14)).strftime("%H:%M:%S")
+            market = str((cfg or {}).get('market', '')).strip().upper()
+            if market in US_EXCHANGE_CODES:
+                time_s = datetime.now(ZoneInfo("America/New_York")).strftime("%H:%M:%S")
             else:
                 time_s = datetime.now().strftime("%H:%M:%S")
         else:

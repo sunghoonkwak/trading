@@ -21,9 +21,12 @@ ORDER_TYPE_LIMIT = ORDER_TYPE_US_LIMIT
 
 EXCHANGE_CODE_MAP = {
     "NAS": "NASD",
+    "NASD": "NASD",
     "NASDAQ": "NASD",
     "NYS": "NYSE",
     "NYSE": "NYSE",
     "AMS": "AMEX",
     "AMEX": "AMEX",
 }
+
+US_EXCHANGE_CODES = frozenset(EXCHANGE_CODE_MAP)

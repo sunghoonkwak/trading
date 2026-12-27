@@ -49,9 +49,10 @@ KIS WebSocket 클라이언트가 메시지를 수신할 때마다 실행되는 �
 *   **주입된 notification sender**: 주문 체결 시 Telegram 알림을 전송합니다.
 
 ## MKT 메시지 형식
-Event Viewer로 전송되는 시세 데이터 형식:
+Event Viewer로 전송되는 시세 데이터 형식 (Toss WS·Web UI와 동일):
 ```
-Name|Ticker|Bid|Last(Vol)|Diff(Rate%)|Ask
+Name|Ticker|Last(Vol)|Diff(Rate%)|Low~High|MyPnL%
 ```
-- 시간(time)과 레이블(Bid:, Last:, Diff:, Ask:)이 제거된 간결한 형식
 - 시간은 WebSocket 메시지의 `time` 필드로 별도 전송
+- KIS 이벤트 핸들러는 상태 비저장이므로 `MyPnL%`는 `-`로 채우며, 일중 저/고가가
+  없는 패킷은 `Low~High`를 `---`로 표시합니다.

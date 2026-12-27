@@ -622,7 +622,7 @@ function formatLogContent(message) {
 
     const parts = message.split('|');
     // Common widths based on the column purpose:
-    // [Name] | [Ticker] | [Bid] | [Last(Vol)] | [Diff(Rate)] | [Ask]
+    // [Name] | [Ticker] | [Last(Vol)] | [Diff(Rate%)] | [Low~High] | [MyPnL%]
     return parts.map((part, index) => {
         let width = 'auto';
         let textAlign = 'left';

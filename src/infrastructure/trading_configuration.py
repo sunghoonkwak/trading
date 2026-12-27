@@ -32,9 +32,15 @@ def save_stock_configuration(configuration: dict[str, Any]) -> None:
 
 
 _DEFAULT_KIS_US_MARKET = ("NAS", "DNAS")
-_KIS_US_MARKETS = {"NASDAQ": _DEFAULT_KIS_US_MARKET, "NAS": _DEFAULT_KIS_US_MARKET,
-                   "NYSE": ("NYS", "DNYS"), "NYS": ("NYS", "DNYS"),
-                   "AMEX": ("AMS", "DAMS"), "AMS": ("AMS", "DAMS")}
+_KIS_US_MARKETS = {
+    "NASDAQ": _DEFAULT_KIS_US_MARKET,
+    "NASD": _DEFAULT_KIS_US_MARKET,
+    "NAS": _DEFAULT_KIS_US_MARKET,
+    "NYSE": ("NYS", "DNYS"),
+    "NYS": ("NYS", "DNYS"),
+    "AMEX": ("AMS", "DAMS"),
+    "AMS": ("AMS", "DAMS"),
+}
 _KIS_MARKET_PREFIXES = tuple(dict.fromkeys(prefix for _, prefix in _KIS_US_MARKETS.values()))
 CONFIG = load_stock_configuration()
 

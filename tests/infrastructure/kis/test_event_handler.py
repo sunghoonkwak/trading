@@ -176,7 +176,98 @@ def test_domestic_market_accepts_alphanumeric_krx_symbol(monkeypatch):
 
     assert kis_event_handler._handle_domestic_market("H0UNCNT0", row) is True
     assert len(messages) == 1
-    assert "0101N0" in messages[0][2]
+    parts = [part.strip() for part in messages[0][2].split("|")]
+    assert len(parts) == 6
+    assert parts[1] == "0101N0"
+    assert parts[2] == "12,500(10)"
+    assert parts[3] == "+100(+0.80%)"
+    assert parts[4] == "---"
+    assert parts[5] == "-"
+
+
+def test_overseas_market_formats_canonical_six_column_mkt_schema(monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        kis_event_handler.trading_config,
+        "get_stock_info",
+        lambda code: {"name": "Apple Inc.", "market": "NAS"} if code == "DNASAAPL" else None,
+    )
+    monkeypatch.setattr(
+        kis_event_handler,
+        "print_viewer",
+        lambda *args: messages.append(args),
+    )
+
+    row = pd.Series(
+        {
+            "SYMB": "DNASAAPL",
+            "XHMS": "101500",
+            "LAST": "178.50",
+            "EVOL": "25",
+            "DIFF": "-1.50",
+            "RATE": "-0.83",
+            "SIGN": "5",
+            "LOW": "177.00",
+            "HIGH": "180.00",
+        }
+    )
+
+    assert kis_event_handler._handle_overseas_market("HDFSCNT0", row) is True
+    assert len(messages) == 1
+    assert messages[0][0:2] == ("MKT", "INFO")
+    parts = [part.strip() for part in messages[0][2].split("|")]
+    assert parts == [
+        "Apple Inc.",
+        "AAPL",
+        "178.50(25)",
+        "-1.50(-0.83%)",
+        "177.00~180.00",
+        "-",
+    ]
+
+
+def test_overseas_order_fallback_timestamp_recognizes_short_us_exchange_codes(
+    monkeypatch, caplog
+):
+    import logging
+    from datetime import datetime as real_datetime
+
+    seen_tzs = []
+
+    class FakeDateTime:
+        @classmethod
+        def now(cls, tz=None):
+            seen_tzs.append(getattr(tz, "key", None))
+            return real_datetime(2026, 7, 15, 10, 30, 45, tzinfo=tz)
+
+    monkeypatch.setattr(kis_event_handler, "datetime", FakeDateTime)
+    monkeypatch.setattr(
+        kis_event_handler.trading_config,
+        "get_stock_info",
+        lambda code: {"name": "QQQM", "market": "NAS"} if code == "QQQM" else None,
+    )
+    monkeypatch.setattr(kis_event_handler, "add_alert", lambda *args, **kwargs: None)
+    kis_event_handler.configure_notification_sender(lambda _msg: None)
+    monkeypatch.setattr(kis_event_handler, "_schedule_open_order_sync", lambda: None)
+
+    row = pd.Series(
+        {
+            "STCK_SHRN_ISCD": "QQQM",
+            "STCK_CNTG_HOUR": "000000",
+            "CNTG_YN": "1",
+            "RCTF_CLS": "01",
+            "RFUS_YN": "N",
+            "ODER_NO": "98765432",
+            "SELN_BYOV_CLS": "02",
+            "CNTG_QTY": "1",
+            "CNTG_UNPR": "200.00",
+        }
+    )
+
+    with caplog.at_level(logging.INFO):
+        assert kis_event_handler._handle_overseas_order("H0GSCNI0", row) is True
+    assert seen_tzs == ["America/New_York"]
+    assert "10:30:45|Buy|COR|" in caplog.text
 
 
 def test_pingpong_logs_kis_prefix(monkeypatch):
