@@ -275,53 +275,84 @@ class TossEventHandler:
         order_remover: Callable[[str], Any] = remove_order_state,
         open_order_sync: Callable[[], Any] = sync_open_orders,
         stock_info_lookup: Callable[[str], Mapping[str, Any]] = trading_config.get_stock_info,
+        trade_handler: Optional[Callable[[Mapping[str, Any]], Any]] = None,
         queue_size: int = _EVENT_QUEUE_SIZE,
     ) -> None:
         self._notification_sender = notification_sender
         self._alert_publisher = alert_publisher
         self._order_remover = order_remover
         self._stock_info_lookup = stock_info_lookup
+        self._trade_handler = trade_handler
         self._sync_coordinator = _OpenOrderSyncCoordinator(open_order_sync)
 
         self._recent_order_events: OrderedDict[tuple[str, ...], None] = OrderedDict()
         self._dedup_lock = threading.Lock()
         self._queue: queue.Queue[Optional[dict[str, Any]]] = queue.Queue(maxsize=queue_size)
+        self._trade_lock = threading.Lock()
+        self._pending_trades: dict[str, dict[str, Any]] = {}
+        self._trade_wake = threading.Event()
         self._worker_lock = threading.Lock()
         self._worker_thread: Optional[threading.Thread] = None
+        self._trade_worker_thread: Optional[threading.Thread] = None
         self._running = False
         self._last_queue_warning = 0.0
 
     def start(self) -> None:
-        """Start the background event processing worker."""
+        """Start the background event processing workers."""
         with self._worker_lock:
-            if self._worker_thread is not None and self._worker_thread.is_alive():
-                return
             self._running = True
-            self._worker_thread = threading.Thread(
-                target=self._worker_loop,
-                daemon=True,
-                name="TossWSEventWorker",
-            )
-            self._worker_thread.start()
+            if self._worker_thread is None or not self._worker_thread.is_alive():
+                self._worker_thread = threading.Thread(
+                    target=self._worker_loop,
+                    daemon=True,
+                    name="TossWSEventWorker",
+                )
+                self._worker_thread.start()
+            if self._trade_handler is not None and (
+                self._trade_worker_thread is None or not self._trade_worker_thread.is_alive()
+            ):
+                self._trade_worker_thread = threading.Thread(
+                    target=self._trade_worker_loop,
+                    daemon=True,
+                    name="TossWSTradeWorker",
+                )
+                self._trade_worker_thread.start()
 
     def stop(self, timeout: float = 3.0) -> None:
-        """Drain sentinel and stop the background event processing worker."""
+        """Drain sentinels and stop background event processing workers."""
         with self._worker_lock:
             self._running = False
             thread = self._worker_thread
+            trade_thread = self._trade_worker_thread
         if thread is not None and thread.is_alive():
             try:
                 self._queue.put_nowait(None)
             except queue.Full:
                 pass
             thread.join(timeout=timeout)
+        if trade_thread is not None and trade_thread.is_alive():
+            self._trade_wake.set()
+            trade_thread.join(timeout=timeout)
         with self._worker_lock:
             self._worker_thread = None
+            self._trade_worker_thread = None
 
     def handle_frame(self, frame: dict[str, Any]) -> None:
-        """Enqueue a WebSocket message frame without blocking the receive loop."""
+        """Enqueue a WebSocket message frame without blocking the receive loop.
+
+        ``trade:*`` frames are coalesced by topic on a separate worker so high
+        market-data volume can never backpressure LOSSLESS ``personal:order`` events.
+        """
         if not self._running:
             self.start()
+        topic = str(frame.get("topic", "")).strip()
+        if topic.startswith("trade:"):
+            if self._trade_handler is None:
+                return
+            with self._trade_lock:
+                self._pending_trades[topic] = frame
+            self._trade_wake.set()
+            return
         try:
             self._queue.put_nowait(frame)
         except queue.Full:
@@ -330,6 +361,25 @@ class TossEventHandler:
                 logging.warning("[TossWS] Event queue full; scheduling open-order resync")
                 self._last_queue_warning = now
             self.schedule_open_order_sync()
+
+    def _trade_worker_loop(self) -> None:
+        while self._running:
+            self._trade_wake.wait(timeout=0.5)
+            self._trade_wake.clear()
+            if not self._running:
+                break
+            with self._trade_lock:
+                batch = list(self._pending_trades.values())
+                self._pending_trades.clear()
+            if self._trade_handler is None:
+                continue
+            for frame in batch:
+                if not self._running:
+                    break
+                try:
+                    self._trade_handler(frame)
+                except Exception as exc:
+                    logging.error("[TossWS] Error processing trade frame: %s", exc)
 
     def schedule_open_order_sync(self) -> None:
         """Trigger a coalesced asynchronous REST open-order synchronization."""
@@ -371,6 +421,10 @@ class TossEventHandler:
     def process_frame(self, frame: Mapping[str, Any]) -> bool:
         """Process a single parsed WebSocket message frame synchronously."""
         topic = str(frame.get("topic", "")).strip()
+        if topic.startswith("trade:"):
+            if self._trade_handler is None:
+                return False
+            return bool(self._trade_handler(frame))
         if not topic.startswith("personal:order:"):
             logging.debug("[TossWS] Unhandled message topic=%s", topic)
             return False

@@ -177,3 +177,16 @@ def test_domestic_market_accepts_alphanumeric_krx_symbol(monkeypatch):
     assert kis_event_handler._handle_domestic_market("H0UNCNT0", row) is True
     assert len(messages) == 1
     assert "0101N0" in messages[0][2]
+
+
+def test_pingpong_logs_kis_prefix(monkeypatch):
+    messages = []
+    monkeypatch.setattr(
+        kis_event_handler,
+        "print_viewer",
+        lambda *args: messages.append(args),
+    )
+
+    kis_event_handler.on_result(None, "PINGPONG", pd.DataFrame(), {})
+
+    assert messages == [("SYS", "INFO", "[KIS] PINGPONG received")]

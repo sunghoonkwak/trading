@@ -14,9 +14,11 @@ let autoRefreshOrders = false;
 // Data stores
 const orders = new Map();
 const quotes = new Map();
+const quoteRows = new Map();
 const maxLogEntries = 500;
-const maxQuotes = 20;
+const maxQuotes = 100;
 const maxOrders = 20;
+let quoteListContainer = null;
 
 // Fixed Ticker Order Configuration
 const tickerOrder = [
@@ -75,8 +77,9 @@ document.addEventListener('DOMContentLoaded', () => {
     initMktToggle();
     initOrdersAutoToggle();
     initTickerLinkHandler();
-    updateQuotesPanel(); // Initial draw for placeholders
+    initQuotesPanel(); // Initial draw for placeholders
     connectWebSocket();
+    fetchQuotesState();
     fetchMemos(); // New
 
     // Auto-refresh orders every 30 seconds
@@ -143,8 +146,9 @@ function connectWebSocket() {
         updateConnectionStatus(true);
         reconnectAttempts = 0;
         addLog('Connected to server', 'success');
-        // Request existing orders on connection
+        // Request existing orders and cached quotes on connection
         ws.send('sync_orders');
+        fetchQuotesState();
     };
 
     ws.onclose = () => {
@@ -271,17 +275,7 @@ function handleMarketMessage(content, time) {
         ticker = ticker.substring(4);
     }
 
-    quotes.set(ticker, {
-        content,
-        time: time || new Date().toLocaleTimeString('en-US', { hour12: false })
-    });
-
-    while (quotes.size > maxQuotes) {
-        const firstKey = quotes.keys().next().value;
-        quotes.delete(firstKey);
-    }
-
-    updateQuotesPanel();
+    applyQuoteUpdate(ticker, content, time);
     addLog(content, 'mkt', time);
 }
 
@@ -291,7 +285,37 @@ function handleClearMessage(content) {
         updateOrdersPanel();
     } else if (content.trim() === 'QUOTES') {
         quotes.clear();
-        updateQuotesPanel();
+        resetQuotesPanel();
+    }
+}
+
+async function fetchQuotesState() {
+    try {
+        const response = await fetch('/api/quotes');
+        if (!response.ok) return;
+        const payload = await response.json();
+
+        if (Array.isArray(payload.tickers)) {
+            payload.tickers.forEach(item => {
+                const ticker = item?.ticker?.trim();
+                if (!ticker) return;
+                if (item.name && !tickerNames[ticker]) {
+                    tickerNames[ticker] = item.name;
+                }
+                ensureQuoteRow(ticker, tickerNames[ticker] || item.name || ticker);
+            });
+            updateQuotesCount();
+        }
+
+        if (Array.isArray(payload.snapshots)) {
+            payload.snapshots.forEach(snap => {
+                if (snap?.ticker && snap?.data) {
+                    applyQuoteUpdate(snap.ticker, snap.data, snap.time);
+                }
+            });
+        }
+    } catch (e) {
+        console.debug('Failed to fetch initial quotes state:', e);
     }
 }
 
@@ -342,93 +366,243 @@ function updateOrdersPanel() {
     }
 }
 
-function updateQuotesPanel() {
+function initQuotesPanel() {
     if (!elements.quotesPanel) return;
 
-    // 1. Identify all tickers to display (always include tickerOrder)
-    const displayedTickers = [...tickerOrder];
+    const header = document.createElement('div');
+    header.className = 'quote-header';
+    const rangeHeader = document.createElement('span');
+    rangeHeader.className = 'quote-col-range';
+    rangeHeader.append(
+        createTextSpan('Low', 'quote-range-low'),
+        createTextSpan('', 'quote-range-sep'),
+        createTextSpan('High', 'quote-range-high'),
+    );
+    header.append(
+        createTextSpan('Time', 'quote-col-time'),
+        createTextSpan('Name', 'quote-col-name'),
+        createTextSpan('Ticker', 'quote-col-ticker'),
+        createTextSpan('Price(Vol)', 'quote-col-last'),
+        createTextSpan('Change(%)', 'quote-col-diff'),
+        rangeHeader,
+        createTextSpan('My PnL', 'quote-col-pnl'),
+    );
 
-    // 2. Add tickers from quotes that are NOT in tickerOrder
-    const extraTickers = [];
-    for (const ticker of quotes.keys()) {
-        if (!displayedTickers.includes(ticker)) {
-            extraTickers.push(ticker);
+    quoteListContainer = document.createElement('div');
+    quoteListContainer.className = 'quote-list';
+
+    elements.quotesPanel.replaceChildren(header, quoteListContainer);
+    quoteRows.clear();
+
+    tickerOrder.forEach(ticker => {
+        ensureQuoteRow(ticker, tickerNames[ticker] || ticker);
+    });
+    updateQuotesCount();
+}
+
+function resetQuotesPanel() {
+    quoteRows.forEach(row => {
+        row.timeEl.textContent = '--:--:--';
+        row.lastEl.textContent = '---';
+        row.lastEl.className = 'quote-col-last quote-dim';
+        row.diffEl.textContent = '---';
+        row.diffEl.className = 'quote-col-diff quote-dim';
+        row.lowEl.textContent = '---';
+        row.lowEl.className = 'quote-range-low quote-dim';
+        row.rangeSepEl.textContent = '';
+        row.highEl.textContent = '';
+        row.highEl.className = 'quote-range-high';
+        row.pnlEl.textContent = '-';
+        row.pnlEl.className = 'quote-col-pnl quote-dim';
+    });
+}
+
+function updateQuotesCount() {
+    if (elements.quotesCount) {
+        elements.quotesCount.textContent = quoteRows.size;
+    }
+}
+
+function ensureQuoteRow(ticker, name) {
+    if (!quoteListContainer) {
+        initQuotesPanel();
+    }
+    if (!quoteListContainer) return null;
+
+    const existing = quoteRows.get(ticker);
+    if (existing) {
+        return existing;
+    }
+
+    if (quoteRows.size >= maxQuotes) {
+        return null;
+    }
+
+    const displayName = truncateName(name || tickerNames[ticker] || ticker, 25);
+    const entry = document.createElement('div');
+    entry.className = 'quote-entry';
+    entry.dataset.quoteTicker = ticker;
+
+    const timeEl = createTextSpan('--:--:--', 'time quote-col-time');
+    const nameEl = createTextSpan(displayName, 'quote-col-name');
+    nameEl.title = name || tickerNames[ticker] || ticker;
+
+    const tickerEl = createTextSpan(ticker, 'ticker-link quote-col-ticker');
+    tickerEl.dataset.ticker = ticker;
+
+    const lastEl = createTextSpan('---', 'quote-col-last quote-dim');
+    const diffEl = createTextSpan('---', 'quote-col-diff quote-dim');
+    const rangeEl = document.createElement('span');
+    rangeEl.className = 'quote-col-range';
+    const lowEl = createTextSpan('---', 'quote-range-low quote-dim');
+    const rangeSepEl = createTextSpan('', 'quote-range-sep quote-dim');
+    const highEl = createTextSpan('', 'quote-range-high');
+    rangeEl.append(lowEl, rangeSepEl, highEl);
+    const pnlEl = createTextSpan('-', 'quote-col-pnl quote-dim');
+
+    entry.append(timeEl, nameEl, tickerEl, lastEl, diffEl, rangeEl, pnlEl);
+
+    const fixedIdx = tickerOrder.indexOf(ticker);
+    if (fixedIdx !== -1) {
+        let inserted = false;
+        for (const child of quoteListContainer.children) {
+            const childTicker = child.dataset.quoteTicker || '';
+            const childIdx = tickerOrder.indexOf(childTicker);
+            if (childIdx === -1 || childIdx > fixedIdx) {
+                quoteListContainer.insertBefore(entry, child);
+                inserted = true;
+                break;
+            }
+        }
+        if (!inserted) {
+            quoteListContainer.appendChild(entry);
+        }
+    } else {
+        let inserted = false;
+        for (const child of quoteListContainer.children) {
+            const childTicker = child.dataset.quoteTicker || '';
+            if (tickerOrder.indexOf(childTicker) === -1 && childTicker.localeCompare(ticker) > 0) {
+                quoteListContainer.insertBefore(entry, child);
+                inserted = true;
+                break;
+            }
+        }
+        if (!inserted) {
+            quoteListContainer.appendChild(entry);
         }
     }
 
-    // Sort extra tickers alphabetically
-    extraTickers.sort();
-    const finalTickers = [...displayedTickers, ...extraTickers];
+    const row = {
+        entry,
+        timeEl,
+        nameEl,
+        tickerEl,
+        lastEl,
+        diffEl,
+        rangeEl,
+        lowEl,
+        rangeSepEl,
+        highEl,
+        pnlEl,
+    };
+    quoteRows.set(ticker, row);
+    updateQuotesCount();
+    return row;
+}
 
-    if (finalTickers.length === 0) {
-        renderEmptyState(elements.quotesPanel, 'Waiting for quotes...');
+function parseLeadingNumber(text) {
+    if (!text) return null;
+    const head = text.split('(')[0].replace(/,/g, '').trim();
+    if (!head || head === '---' || head === '-') return null;
+    const num = Number(head);
+    return Number.isFinite(num) ? num : null;
+}
+
+function parsePrevClose(lastText, diffText) {
+    const lastNum = parseLeadingNumber(lastText);
+    const diffNum = parseLeadingNumber(diffText);
+    if (lastNum === null || diffNum === null) return null;
+    const prevClose = lastNum - diffNum;
+    return prevClose > 0 ? prevClose : null;
+}
+
+function applyRangeCell(row, rangeText, prevClose) {
+    const tildeIndex = rangeText.indexOf('~');
+    if (tildeIndex === -1) {
+        row.lowEl.textContent = rangeText || '---';
+        row.lowEl.className = 'quote-range-low quote-dim';
+        row.rangeSepEl.textContent = '';
+        row.highEl.textContent = '';
+        row.highEl.className = 'quote-range-high';
+        return;
+    }
+
+    const lowText = rangeText.slice(0, tildeIndex).trim();
+    const highText = rangeText.slice(tildeIndex + 1).trim();
+    row.lowEl.textContent = lowText;
+    row.rangeSepEl.textContent = '';
+    row.highEl.textContent = highText;
+
+    if (prevClose === null) {
+        row.lowEl.className = 'quote-range-low';
+        row.highEl.className = 'quote-range-high';
+        return;
+    }
+
+    const lowNum = parseLeadingNumber(lowText);
+    const highNum = parseLeadingNumber(highText);
+    row.lowEl.className =
+        lowNum === null
+            ? 'quote-range-low'
+            : `quote-range-low ${lowNum > prevClose + 1e-9 ? 'value-up' : 'value-down'}`;
+    row.highEl.className =
+        highNum === null
+            ? 'quote-range-high'
+            : `quote-range-high ${highNum > prevClose + 1e-9 ? 'value-up' : 'value-down'}`;
+}
+
+function applySignedColorClass(element, baseClass, value) {
+    if (!value || value === '-' || value === '---') {
+        element.className = `${baseClass} quote-dim`;
+    } else if (value.includes('-')) {
+        element.className = `${baseClass} value-down`;
+    } else if (value.includes('+')) {
+        element.className = `${baseClass} value-up`;
     } else {
-        elements.quotesPanel.innerHTML = finalTickers.map(ticker => {
-            const quote = quotes.get(ticker);
-            if (quote) {
-                return `<div class="quote-entry">${formatQuoteColumns(quote.content, quote.time)}</div>`;
-            } else {
-                // Placeholder for missing data (only for tickerOrder)
-                const name = tickerNames[ticker] || ticker;
-                return `<div class="quote-entry">${formatPlaceholderQuote(name, ticker)}</div>`;
-            }
-        }).join('');
-    }
-
-    if (elements.quotesCount) {
-        elements.quotesCount.textContent = finalTickers.length;
+        element.className = `${baseClass} quote-dim`;
     }
 }
 
-function formatPlaceholderQuote(name, ticker) {
-    const displayName = truncateName(name, 25);
-    return `
-        <span class="time" style="margin-right:8px">--:--:--</span>
-        <span style="width:220px;overflow:hidden;text-overflow:ellipsis;display:inline-block;color:var(--text-dim)" title="${escapeAttribute(name)}">${escapeHtml(displayName)}</span>
-        <span style="width:55px;display:inline-block" class="ticker-link" data-ticker="${escapeAttribute(ticker)}">${escapeHtml(ticker)}</span>
-        <span style="width:80px;display:inline-block;color:var(--text-dim)">---</span>
-        <span style="width:140px;display:inline-block;color:var(--text-dim)">---</span>
-        <span style="width:140px;display:inline-block;color:var(--text-dim)">---</span>
-        <span style="display:inline-block;color:var(--text-dim)">---</span>
-    `;
-}
+function applyQuoteUpdate(ticker, content, time) {
+    const displayTime = time || new Date().toLocaleTimeString('en-US', { hour12: false });
+    quotes.set(ticker, { content, time: displayTime });
 
-function formatQuoteColumns(content, time) {
-    // Parse quote format: "Name|Ticker|Bid|Last(Vol)|Diff(Rate%)|Ask"
     const parts = content.split('|');
-    if (parts.length < 6) {
-        return colorizeQuote(content);
-    }
+    if (parts.length < 6) return;
 
-    const name = parts[0]?.trim() || '';
-    const ticker = parts[1]?.trim() || '';
-    const bid = parts[2]?.trim() || '';
-    const last = parts[3]?.trim() || '';
-    const diff = parts[4]?.trim() || '';
-    const ask = parts[5]?.trim() || '';
+    const name = parts[0]?.trim() || tickerNames[ticker] || ticker;
+    const last = parts[2]?.trim() || '---';
+    const diff = parts[3]?.trim() || '---';
+    const range = parts[4]?.trim() || '---';
+    const pnl = parts[5]?.trim() || '-';
 
-    const displayName = truncateName(name, 25);
+    const row = ensureQuoteRow(ticker, name);
+    if (!row) return;
 
-    // Colorize diff
-    let diffHtml = escapeHtml(diff);
-    if (diff.includes('-')) {
-        diffHtml = `<span class="value-down">${escapeHtml(diff)}</span>`;
-    } else {
-        diffHtml = `<span class="value-up">${escapeHtml(diff)}</span>`;
-    }
+    // Update only dynamic cells in place; static name & ticker button DOM stay untouched.
+    row.timeEl.textContent = displayTime;
 
-    // Colorize last
-    let lastHtml = `<span class="value-neutral">${escapeHtml(last)}</span>`;
+    row.lastEl.textContent = last;
+    row.lastEl.className =
+        last === '---' ? 'quote-col-last quote-dim' : 'quote-col-last value-neutral';
 
-    return `
-        <span class="time" style="margin-right:8px">${escapeHtml(time)}</span>
-        <span style="width:220px;overflow:hidden;text-overflow:ellipsis;display:inline-block" title="${escapeAttribute(name)}">${escapeHtml(displayName)}</span>
-        <span style="width:55px;display:inline-block" class="ticker-link" data-ticker="${escapeAttribute(ticker)}">${escapeHtml(ticker)}</span>
-        <span style="width:80px;display:inline-block">${escapeHtml(bid)}</span>
-        <span style="width:140px;display:inline-block">${lastHtml}</span>
-        <span style="width:140px;display:inline-block">${diffHtml}</span>
-        <span style="display:inline-block">${escapeHtml(ask)}</span>
-    `;
+    row.diffEl.textContent = diff;
+    applySignedColorClass(row.diffEl, 'quote-col-diff', diff);
+
+    applyRangeCell(row, range, parsePrevClose(last, diff));
+
+    row.pnlEl.textContent = pnl;
+    applySignedColorClass(row.pnlEl, 'quote-col-pnl', pnl);
 }
 
 function truncateName(name, maxLen) {
@@ -455,13 +629,13 @@ function formatLogContent(message) {
         let width = 'auto';
         let textAlign = 'left';
 
-        if (parts.length >= 6) { // Market data format
+        if (parts.length >= 6) { // Market data format: Name|Ticker|Price(Vol)|Diff(Rate)|Range|PnL
             if (index === 0) width = '180px'; // Name
-            else if (index === 1) width = '45px';  // Ticker
-            else if (index === 2) { width = '85px'; textAlign = 'right'; } // Bid
-            else if (index === 3) { width = '130px'; textAlign = 'right'; } // Last(Vol) (Further Increased)
-            else if (index === 4) { width = '135px'; textAlign = 'right'; } // Diff(Rate) (Further Increased)
-            else if (index === 5) { width = '85px'; textAlign = 'right'; } // Ask
+            else if (index === 1) width = '55px';  // Ticker
+            else if (index === 2) { width = '125px'; textAlign = 'right'; } // Price(Vol)
+            else if (index === 3) { width = '140px'; textAlign = 'right'; } // Diff(Rate)
+            else if (index === 4) { width = '140px'; textAlign = 'right'; } // Day L~H
+            else if (index === 5) { width = '75px'; textAlign = 'right'; } // My PnL
         } else {
             // Generic pipe-delimited (Orders, Sync)
             if (index === 0) width = '100px';

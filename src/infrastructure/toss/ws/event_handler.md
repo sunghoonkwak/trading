@@ -6,8 +6,10 @@ backpressure disconnection).
 
 ## Responsibilities
 
-- Queue incoming frames onto a bounded worker queue (`TossWSEventWorker`) from
-  `handle_frame()`.
+- Queue incoming `personal:order` frames onto a bounded worker queue
+  (`TossWSEventWorker`) and coalesce `trade:*` frames by topic on a separate
+  `TossWSTradeWorker` so high market-data bursts never backpressure LOSSLESS
+  order events.
 - Parse `personal:order` payloads while tolerating unknown enum codes and
   redacting `orderId` / omitting `accountSeq` in logs.
 - Suppress duplicate order events using a bounded `OrderedDict` while keeping

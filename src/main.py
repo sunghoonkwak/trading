@@ -43,6 +43,7 @@ class TradingSystem:
         self._strategy_runtime = None
         self._toss_ws_client = None
         self._toss_event_handler = None
+        self._toss_quote_tracker = None
 
     def setup_logging(self):
         """Configures system-wide logging via LogManager."""
@@ -236,8 +237,15 @@ class TradingSystem:
             print("[Startup] ✓ Toss API token ready")
 
             if trading_config.is_toss_websocket_enabled():
+                from infrastructure.toss.ws import TossQuoteTracker
+
+                quote_tracker = TossQuoteTracker(
+                    stock_info_lookup=trading_config.get_stock_info,
+                )
                 ws_client, event_handler = runtime_wiring.build_toss_websocket_runtime(
                     display_module=display,
+                    trading_config=trading_config,
+                    quote_tracker=quote_tracker,
                 )
                 event_handler.start()
                 if not ws_client.start():
@@ -247,6 +255,7 @@ class TradingSystem:
                     return False
                 self._toss_ws_client = ws_client
                 self._toss_event_handler = event_handler
+                self._toss_quote_tracker = quote_tracker
                 print("[Startup] ✓ Toss WebSocket started")
             else:
                 print("[Startup] - Toss WebSocket disabled via TOSS_ENABLE_WS")
@@ -291,6 +300,7 @@ class TradingSystem:
                 runtime_is_running=self.is_trading_runtime_running,
                 event_pipe_module=event_pipe,
                 run_manual_order_report=self._run_manual_order_report,
+                get_quotes_state=self._get_quotes_state,
             )
             threading.Thread(
                 target=start_web_server,
@@ -310,6 +320,23 @@ class TradingSystem:
         if self._scheduler_runner is None:
             raise RuntimeError("Scheduler runtime is not running.")
         self._scheduler_runner.run_daily_order_report()
+
+    def _get_quotes_state(self) -> dict[str, object]:
+        tickers = [
+            {
+                "ticker": str(stock["ticker"]).strip(),
+                "name": str(stock.get("name") or stock["ticker"]).strip(),
+                "market": str(stock.get("market", "")).strip(),
+            }
+            for market in ("US", "KR")
+            for stock in trading_config.get_enabled_stocks(market)
+        ]
+        snapshots = (
+            self._toss_quote_tracker.get_snapshots()
+            if self._toss_quote_tracker is not None
+            else []
+        )
+        return {"tickers": tickers, "snapshots": snapshots}
 
     def _notify_startup_failure(self, component: str):
         """Send a best-effort Telegram alert for fail-closed startup errors."""
@@ -419,6 +446,7 @@ class TradingSystem:
                 self._toss_event_handler = None
         except Exception as e:
             logging.warning("[Runtime] Toss event handler stop skipped or failed: %s", e)
+        self._toss_quote_tracker = None
         try:
             from infrastructure.kis.worker import stop_kis_thread
             stop_kis_thread()

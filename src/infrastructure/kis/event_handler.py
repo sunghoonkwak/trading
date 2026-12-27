@@ -448,7 +448,7 @@ def on_result(ws, tr_id, df: pd.DataFrame, dm: dict):
     """Main WebSocket result handler - routes to specific handlers by tr_id."""
     # Handle PINGPONG for testing (displays even when market is closed)
     if tr_id == "PINGPONG":
-        print_viewer("SYS", "INFO", "PINGPONG received")
+        print_viewer("SYS", "INFO", "[KIS] PINGPONG received")
         return
 
     if df.empty:

@@ -20,8 +20,11 @@ if str(SRC_DIR) not in sys.path:
 from infrastructure.toss.ws import (
     MAX_SUBSCRIPTIONS_PER_CONNECTION,
     TossEventHandler,
+    TossQuoteTracker,
     TossWebSocketClient,
     build_declaration_payload,
+    compute_portfolio_avg_prices,
+    extract_daily_baseline,
     filter_rejected_subscriptions,
     parse_order_event,
 )
@@ -188,6 +191,7 @@ def test_ws_client_rejects_non_tls_url():
 def test_ws_client_connects_declares_dispatches_and_pings(caplog):
     caplog.set_level(logging.INFO)
     received: list[dict] = []
+    viewer_logs: list[tuple[str, str, str]] = []
     states: list[tuple[str, str | None]] = []
     connect_calls: list[dict] = []
     sockets: list[_FakeWebSocket] = []
@@ -214,6 +218,7 @@ def test_ws_client_connects_declares_dispatches_and_pings(caplog):
         token_expiry_provider=lambda: None,
         subscription_provider=lambda _token: [("personal:order", ["3"])],
         on_state_change=lambda s, err: states.append((s, err)),
+        emit_viewer=lambda t, lvl, msg: viewer_logs.append((t, lvl, msg)),
         ping_interval=0.05,
         pong_timeout=0.5,
         connect_fn=fake_connect,
@@ -230,6 +235,7 @@ def test_ws_client_connects_declares_dispatches_and_pings(caplog):
     assert sockets[0].closed is True
     assert json.loads(sockets[0].sent[0])[1] == {"type": "personal:order", "codes": ["3"]}
     assert "PING" in sockets[0].sent
+    assert ("SYS", "INFO", "[TOSS] PONG received") in viewer_logs
     assert len(received) == 1
     assert received[0]["topic"] == "personal:order:3"
     assert ("connected", None) in states
@@ -741,3 +747,234 @@ def test_open_order_sync_coordinator_coalesces_burst_without_dropping_late_updat
 
     assert second_done.wait(timeout=1.0)
     assert calls["count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# TossQuoteTracker & trade stream coalescing
+# ---------------------------------------------------------------------------
+
+
+def test_extract_daily_baseline_handles_regular_premarket_overnight_and_weekend():
+    candles = [
+        {
+            "timestamp": "2026-12-25T00:00:00-05:00",
+            "lowPrice": "24.50",
+            "highPrice": "25.90",
+            "closePrice": "25.40",
+        },
+        {
+            "timestamp": "2026-12-24T00:00:00-05:00",
+            "lowPrice": "23.00",
+            "highPrice": "24.80",
+            "closePrice": "24.20",
+        },
+    ]
+
+    # Regular session on Fri Dec 25 (11:00 ET) -> prev_close=Dec 24, range=Dec 25
+    regular_now = datetime(2026, 12, 25, 11, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert extract_daily_baseline(candles, is_kr=False, now=regular_now) == (24.2, 24.5, 25.9)
+
+    # Friday 21:00 ET (Saturday weekend closed) -> preserves Friday's change & range
+    fri_night = datetime(2026, 12, 25, 21, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert extract_daily_baseline(candles, is_kr=False, now=fri_night) == (24.2, 24.5, 25.9)
+
+    # Sunday 10:00 ET (weekend closed) -> Friday's change & range preserved
+    weekend_now = datetime(2026, 12, 27, 10, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert extract_daily_baseline(candles, is_kr=False, now=weekend_now) == (24.2, 24.5, 25.9)
+
+    # Sunday 20:30 ET (Monday 10:30 KST, US day-market open!) -> Monday session against Friday close
+    sun_daymarket = datetime(2026, 12, 27, 20, 30, tzinfo=timezone(timedelta(hours=-5)))
+    assert extract_daily_baseline(candles, is_kr=False, now=sun_daymarket) == (25.4, None, None)
+
+    # Next weekday pre-market (Monday Dec 28, 06:00 ET) -> prev_close=Dec 25, range reset
+    premarket_now = datetime(2026, 12, 28, 6, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert extract_daily_baseline(candles, is_kr=False, now=premarket_now) == (25.4, None, None)
+
+    # Weekday overnight (Thursday Dec 24, 21:00 ET -> Friday session) -> prev_close=Dec 24 close
+    thu_candles = [candles[1], {"timestamp": "2026-12-23T00:00:00-05:00", "closePrice": "23.00"}]
+    thu_overnight = datetime(2026, 12, 24, 21, 0, tzinfo=timezone(timedelta(hours=-5)))
+    assert extract_daily_baseline(thu_candles, is_kr=False, now=thu_overnight) == (24.2, None, None)
+
+
+def test_compute_portfolio_avg_prices_weights_across_accounts():
+    portfolio = {
+        "holdings": [
+            {"ticker": "SOXL", "qty": 10, "avg_price": 20.0},
+            {"ticker": "soxl", "qty": 30, "avg_price": 24.0},
+            {"ticker": "005930", "qty": 5, "avg_price": 70000},
+            {"ticker": "ZERO", "qty": 0, "avg_price": 100.0},
+        ]
+    }
+
+    avg_prices = compute_portfolio_avg_prices(portfolio)
+
+    assert avg_prices["SOXL"] == pytest.approx(23.0)
+    assert avg_prices["005930"] == pytest.approx(70000.0)
+    assert "ZERO" not in avg_prices
+
+
+def test_quote_tracker_warm_up_and_live_trade_updates_with_pnl_and_range():
+    emitted: list[tuple[str, str, str, str | None]] = []
+
+    def fake_prices(symbols, *, access_token):
+        assert access_token == "tok-1"
+        return [
+            {
+                "symbol": "SOXL",
+                "lastPrice": "25.00",
+                "currency": "USD",
+                "timestamp": "2026-12-25T23:30:00.000+09:00",
+            },
+            {
+                "symbol": "0101N0",
+                "lastPrice": "12500",
+                "currency": "KRW",
+                "timestamp": "2026-12-25T14:00:00.000+09:00",
+            },
+        ]
+
+    def fake_candles(*, symbol, interval, count, access_token):
+        assert interval == "1d"
+        assert count == 2
+        if symbol == "SOXL":
+            return {
+                "candles": [
+                    {
+                        "timestamp": "2026-12-25T00:00:00-05:00",
+                        "lowPrice": "24.50",
+                        "highPrice": "25.20",
+                        "closePrice": "25.00",
+                        "currency": "USD",
+                    },
+                    {
+                        "timestamp": "2026-12-24T00:00:00-05:00",
+                        "lowPrice": "23.50",
+                        "highPrice": "24.20",
+                        "closePrice": "24.00",
+                        "currency": "USD",
+                    },
+                ]
+            }
+        return {
+            "candles": [
+                {
+                    "timestamp": "2026-12-25T00:00:00+09:00",
+                    "lowPrice": "12000",
+                    "highPrice": "12600",
+                    "closePrice": "12500",
+                    "currency": "KRW",
+                },
+                {
+                    "timestamp": "2026-12-24T00:00:00+09:00",
+                    "lowPrice": "11800",
+                    "highPrice": "12100",
+                    "closePrice": "12000",
+                    "currency": "KRW",
+                },
+            ]
+        }
+
+    fixed_now = datetime(2026, 12, 25, 11, 0, tzinfo=timezone(timedelta(hours=-5)))
+    tracker = TossQuoteTracker(
+        stock_info_lookup=lambda sym: {
+            "SOXL": {"name": "DIREXION SEMI 3X"},
+            "0101N0": {"name": "KRX ETN"},
+        }.get(sym, {}),
+        emit_viewer=lambda t, lvl, msg, time_str=None: emitted.append((t, lvl, msg, time_str)),
+        fetch_prices_fn=fake_prices,
+        fetch_candles_fn=fake_candles,
+        token_provider=lambda: "tok-1",
+        avg_price_provider=lambda sym: 23.0 if sym == "SOXL" else None,
+        now_fn=lambda: fixed_now,
+    )
+
+    tracker.warm_up(["SOXL", "0101N0"], access_token="tok-1")
+
+    # Now push a live trade higher than previous day_high (25.20 -> 26.00)
+    assert (
+        tracker.handle_trade_frame(
+            {
+                "type": "message",
+                "topic": "trade:us:SOXL",
+                "data": {
+                    "price": "26.00",
+                    "volume": "150",
+                    "timestamp": "2026-12-26T01:05:10.000+09:00",
+                    "currency": "USD",
+                },
+            }
+        )
+        is True
+    )
+
+    last_msg = emitted[-1][2]
+    parts = [p.strip() for p in last_msg.split("|")]
+    assert parts[1] == "SOXL"
+    assert parts[2] == "26.00(150)"
+    assert parts[3] == "+2.00(+8.33%)"
+    assert parts[4] == "24.50~26.00"
+    assert parts[5] == "+13.0%"
+
+    snapshots = {snap["ticker"]: snap["data"] for snap in tracker.get_snapshots()}
+    assert "SOXL" in snapshots
+    assert "0101N0" in snapshots
+    kr_parts = [p.strip() for p in snapshots["0101N0"].split("|")]
+    assert kr_parts[2] == "12,500"
+    assert kr_parts[3] == "+500(+4.17%)"
+    assert kr_parts[4] == "12,000~12,600"
+    assert kr_parts[5] == "-"
+
+
+def test_event_handler_routes_trades_to_separate_coalescing_worker():
+    seen_trades: list[str] = []
+    seen_orders: list[str] = []
+    trade_done = threading.Event()
+    order_done = threading.Event()
+    block_trade = threading.Event()
+
+    def on_trade(frame):
+        price = frame["data"]["price"]
+        seen_trades.append(price)
+        if price == "100.00":
+            block_trade.wait(timeout=2.0)
+        if price == "103.00":
+            trade_done.set()
+
+    handler = TossEventHandler(
+        notification_sender=lambda msg: seen_orders.append(msg) or order_done.set(),
+        alert_publisher=lambda *_args, **_kwargs: None,
+        order_remover=lambda _order_id: None,
+        open_order_sync=lambda: None,
+        stock_info_lookup=lambda _sym: {},
+        trade_handler=on_trade,
+    )
+    handler.start()
+    try:
+        # First trade starts processing and blocks the trade worker
+        handler.handle_frame(
+            {
+                "type": "message",
+                "topic": "trade:us:AAPL",
+                "data": {"price": "100.00", "volume": "1", "currency": "USD"},
+            }
+        )
+        # Order event must NOT be blocked by slow trade worker
+        handler.handle_frame(_sample_order_frame())
+        assert order_done.wait(timeout=1.0)
+        assert len(seen_orders) == 1
+
+        # Burst of trades while blocked coalesces to latest ("103.00")
+        for p in ("101.00", "102.00", "103.00"):
+            handler.handle_frame(
+                {
+                    "type": "message",
+                    "topic": "trade:us:AAPL",
+                    "data": {"price": p, "volume": "1", "currency": "USD"},
+                }
+            )
+        block_trade.set()
+        assert trade_done.wait(timeout=1.0)
+        assert "103.00" in seen_trades
+    finally:
+        block_trade.set()
+        handler.stop(timeout=2.0)

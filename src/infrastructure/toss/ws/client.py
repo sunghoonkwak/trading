@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 import websockets
 
+from infrastructure.event_pipe import print_viewer
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import (
     load_access_token,
@@ -177,9 +178,11 @@ class TossWebSocketClient:
             _default_personal_order_subscriptions
         ),
         on_reconnected: Callable[[], None] | None = None,
+        on_subscribed: Callable[[str, list[str]], None] | None = None,
         on_state_change: Callable[[str, str | None], None] | None = None,
         on_alert: Callable[[str, str], None] | None = None,
         on_notification: Callable[[str], None] | None = None,
+        emit_viewer: Callable[..., Any] = print_viewer,
         ws_url: str = DEFAULT_WS_URL,
         ping_interval: float = PING_INTERVAL_SECONDS,
         pong_timeout: float = PONG_TIMEOUT_SECONDS,
@@ -197,9 +200,11 @@ class TossWebSocketClient:
         self._token_expiry_provider = token_expiry_provider
         self._subscription_provider = subscription_provider
         self._on_reconnected = on_reconnected
+        self._on_subscribed = on_subscribed
         self._on_state_change = on_state_change
         self._on_alert = on_alert
         self._on_notification = on_notification
+        self._emit_viewer = emit_viewer
         self._ping_interval = ping_interval
         self._pong_timeout = pong_timeout
         self._proactive_refresh_margin = proactive_refresh_margin
@@ -336,6 +341,18 @@ class TossWebSocketClient:
         except Exception as exc:
             logging.error("[TossWS] Post-reconnect callback failed: %s", exc)
 
+    def _trigger_subscribed_callback(
+        self,
+        access_token: str,
+        subscribed_topics: list[str],
+    ) -> None:
+        if self._on_subscribed is None:
+            return
+        try:
+            self._on_subscribed(access_token, subscribed_topics)
+        except Exception as exc:
+            logging.error("[TossWS] Post-subscribe callback failed: %s", exc)
+
     def _token_nearing_expiry(self) -> bool:
         if self._token_expiry_provider is None:
             return False
@@ -425,6 +442,7 @@ class TossWebSocketClient:
 
                         outcome = await self._run_session(
                             ws=ws,
+                            access_token=token,
                             subscriptions=subscriptions,
                             rejected_targets=rejected_targets,
                             was_reconnect=was_reconnect,
@@ -522,6 +540,7 @@ class TossWebSocketClient:
         self,
         *,
         ws: Any,
+        access_token: str,
         subscriptions: list[SubscriptionSpec],
         rejected_targets: set[tuple[str, str]],
         was_reconnect: bool,
@@ -597,6 +616,10 @@ class TossWebSocketClient:
                 frame_type = frame.get("type")
                 if frame_type == "pong":
                     pong_state["pending_since"] = None
+                    try:
+                        self._emit_viewer("SYS", "INFO", "[TOSS] PONG received")
+                    except Exception as exc:
+                        logging.debug("[TossWS] Failed to emit pong viewer log: %s", exc)
                     continue
 
                 if frame_type == "subscriptions":
@@ -624,6 +647,10 @@ class TossWebSocketClient:
                             [item for item in rejected_list if isinstance(item, Mapping)],
                         )
                         rejected_targets.update(newly_rejected)
+                    self._trigger_subscribed_callback(
+                        access_token,
+                        [str(item) for item in subscribed_list],
+                    )
                     if was_reconnect and not resync_triggered:
                         resync_triggered = True
                         self._trigger_reconnected_callback()

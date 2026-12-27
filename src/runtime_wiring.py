@@ -236,11 +236,27 @@ def wire_telegram_notification_adapters(*, display_module: Any) -> None:
     configure_warning_notifier(send_notification)
 
 
-def build_toss_websocket_runtime(*, display_module: Any) -> tuple[Any, Any]:
-    """Compose the Toss WebSocket client and non-blocking personal:order handler."""
+def build_toss_websocket_runtime(
+    *,
+    display_module: Any,
+    trading_config: Any = None,
+    quote_tracker: Any = None,
+) -> tuple[Any, Any]:
+    """Compose the Toss WebSocket client and non-blocking order/trade handler."""
+    from infrastructure import trading_configuration as default_trading_config
     from infrastructure.system_state import WebSocketStatus, update_toss_state
-    from infrastructure.toss.ws import TossEventHandler, TossWebSocketClient
+    from infrastructure.toss.account_cache import get_default_account_seq
+    from infrastructure.toss.ws import (
+        TossEventHandler,
+        TossQuoteTracker,
+        TossWebSocketClient,
+    )
     from interfaces.telegram.utils import send_notification
+
+    config_module = trading_config or default_trading_config
+    tracker = quote_tracker or TossQuoteTracker(
+        stock_info_lookup=config_module.get_stock_info,
+    )
 
     websocket_status_by_name = {
         "connected": WebSocketStatus.CONNECTED,
@@ -258,13 +274,41 @@ def build_toss_websocket_runtime(*, display_module: Any) -> tuple[Any, Any]:
                 **({"last_error": error} if error else {}),
             )
 
+    def build_subscriptions(access_token: str) -> list[tuple[str, list[str]]]:
+        account_seq = get_default_account_seq(access_token)
+        subs: list[tuple[str, list[str]]] = [("personal:order", [str(account_seq)])]
+        us_tickers = config_module.get_enabled_tickers("US")
+        if us_tickers:
+            subs.append(("trade:us", us_tickers))
+        kr_tickers = config_module.get_enabled_tickers("KR")
+        if kr_tickers:
+            subs.append(("trade:kr", kr_tickers))
+        return subs
+
+    def warm_up_subscribed_trades(
+        access_token: str,
+        subscribed_topics: list[str],
+    ) -> None:
+        trade_symbols = [
+            topic.split(":", 2)[2]
+            for topic in subscribed_topics
+            if (topic.startswith("trade:us:") or topic.startswith("trade:kr:"))
+            and len(topic.split(":", 2)) == 3
+        ]
+        if trade_symbols:
+            tracker.schedule_warm_up(trade_symbols, access_token=access_token)
+
     event_handler = TossEventHandler(
         notification_sender=send_notification,
         alert_publisher=display_module.add_alert,
+        stock_info_lookup=config_module.get_stock_info,
+        trade_handler=tracker.handle_trade_frame,
     )
     ws_client = TossWebSocketClient(
         on_message=event_handler.handle_frame,
+        subscription_provider=build_subscriptions,
         on_reconnected=event_handler.schedule_open_order_sync,
+        on_subscribed=warm_up_subscribed_trades,
         on_state_change=publish_toss_ws_state,
         on_alert=display_module.add_alert,
         on_notification=send_notification,
@@ -350,16 +394,16 @@ def configure_kis_runtime_adapters(*, display_module: Any, trading_config: Any) 
 
     configure_subscription_provider(
         domestic_enabled=trading_config.is_kis_domestic_enabled,
-        domestic_tickers=lambda: [
-            stock["ticker"]
-            for stock in trading_config.CONFIG.get("KR", [])
-            if not stock.get("disabled")
-        ],
-        overseas_tickers=lambda: [
-            stock["ticker"]
-            for stock in trading_config.CONFIG.get("US", [])
-            if not stock.get("disabled")
-        ],
+        domestic_tickers=lambda: (
+            trading_config.get_enabled_tickers("KR")
+            if trading_config.is_kis_market_ws_enabled()
+            else []
+        ),
+        overseas_tickers=lambda: (
+            trading_config.get_enabled_tickers("US")
+            if trading_config.is_kis_market_ws_enabled()
+            else []
+        ),
         market_prefix=trading_config.get_kis_market_prefix,
     )
     configure_ws_alert_publisher(display_module.add_alert)
@@ -437,6 +481,7 @@ def build_web_app(
     runtime_is_running: Callable[[], bool],
     event_pipe_module: Any,
     run_manual_order_report: Callable[[], None],
+    get_quotes_state: Callable[[], dict[str, Any]] | None = None,
 ) -> Any:
     """Compose the FastAPI web dashboard application with explicit dependencies."""
     from application.order_report_service import OrderManagementService
@@ -465,5 +510,7 @@ def build_web_app(
                 if name in os.environ
                 else default
             ),
+            get_quotes_state=get_quotes_state
+            or (lambda: {"tickers": [], "snapshots": []}),
         )
     )

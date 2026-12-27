@@ -1071,3 +1071,49 @@ def test_initialize_toss_skips_websocket_when_disabled(monkeypatch):
     assert system.initialize_toss() is True
     assert system._toss_ws_client is None
     assert system._toss_event_handler is None
+
+
+def test_kis_market_ws_flag_follows_toss_ws_default_and_explicit_override(monkeypatch):
+    from infrastructure import trading_configuration as trading_config
+
+    monkeypatch.delenv("TOSS_ENABLE_WS", raising=False)
+    monkeypatch.delenv("KIS_ENABLE_MARKET_WS", raising=False)
+    assert trading_config.is_kis_market_ws_enabled() is False
+
+    monkeypatch.setenv("TOSS_ENABLE_WS", "false")
+    assert trading_config.is_kis_market_ws_enabled() is True
+
+    monkeypatch.setenv("TOSS_ENABLE_WS", "true")
+    monkeypatch.setenv("KIS_ENABLE_MARKET_WS", "true")
+    assert trading_config.is_kis_market_ws_enabled() is True
+
+
+def test_api_quotes_returns_configured_tickers_and_snapshots():
+    from interfaces.web import server as web_server
+
+    app = web_server.create_web_app(
+        web_server.WebDependencies(
+            runtime_is_running=lambda: True,
+            set_broadcast_callback=lambda _callback: None,
+            load_memos=lambda: {},
+            save_memos=lambda _memos: True,
+            portfolio_reader=SimpleNamespace(get_portfolio_data=lambda: {}),
+            order_service=OrderManagementService(
+                sync_open_orders=lambda: True,
+                fetch_open_orders=lambda: (pd.DataFrame(), 0, 0, 0),
+                execute_manage_action=lambda *_args: (pd.DataFrame(), None),
+            ),
+            run_portfolio_report=lambda _reader: None,
+            run_order_report=lambda: None,
+            env_flag=lambda _name, default=False: default,
+            get_quotes_state=lambda: {
+                "tickers": [{"ticker": "SOXL", "name": "SOXL ETF", "market": "AMS"}],
+                "snapshots": [{"ticker": "SOXL", "data": "SOXL|SOXL|25.00|+1.00(+4.17%)|24.50~25.10|+8.7%", "time": "23:30:00"}],
+            },
+        )
+    )
+    with web_server.bind_web_runtime(app):
+        result = asyncio.run(web_server.get_quotes())
+
+    assert result["tickers"][0]["ticker"] == "SOXL"
+    assert len(result["snapshots"]) == 1

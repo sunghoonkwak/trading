@@ -35,6 +35,9 @@ class WebDependencies:
     run_portfolio_report: Callable[[Any], None]
     run_order_report: Callable[[], None]
     env_flag: Callable[[str, bool], bool]
+    get_quotes_state: Callable[[], dict[str, Any]] = (
+        lambda: {"tickers": [], "snapshots": []}
+    )
 
 
 @dataclass
@@ -227,6 +230,16 @@ async def get_memos():
     except Exception as e:
         logging.error(f"[WebServer] Failed to fetch memos: {e}")
         return {"error": str(e)}
+
+
+@router.get("/api/quotes")
+async def get_quotes():
+    """Return configured quote tickers and cached real-time snapshots."""
+    try:
+        return _require_dependencies().get_quotes_state()
+    except Exception as e:
+        logging.error(f"[WebServer] Failed to fetch quotes state: {e}")
+        return {"tickers": [], "snapshots": []}
 
 
 @router.post("/api/memos/delete")

@@ -54,6 +54,25 @@ def is_toss_websocket_enabled() -> bool:
     return _env_value("TOSS_ENABLE_WS") not in ENV_FALSE_VALUES
 
 
+def is_kis_market_ws_enabled() -> bool:
+    raw = _env_value("KIS_ENABLE_MARKET_WS")
+    if raw:
+        return raw in ENV_TRUE_VALUES
+    return not is_toss_websocket_enabled()
+
+
+def get_enabled_stocks(market: str) -> list[dict[str, Any]]:
+    return [
+        stock
+        for stock in CONFIG.get(market, [])
+        if not stock.get("disabled") and stock.get("ticker")
+    ]
+
+
+def get_enabled_tickers(market: str) -> list[str]:
+    return [str(stock["ticker"]).strip() for stock in get_enabled_stocks(market)]
+
+
 def strip_market_prefix(ticker: str) -> str:
     for prefix in _KIS_MARKET_PREFIXES:
         if ticker.startswith(prefix):
