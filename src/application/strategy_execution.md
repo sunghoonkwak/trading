@@ -7,7 +7,9 @@
 1. **Unified Execution Flow (통합 실행 흐름)**:
    - 모든 전략은 `Enabled Check` -> `Market Check` -> `History Check` -> `Determine Action` -> `Execute` -> `Report`의 동일한 6단계 과정을 거칩니다.
    - 공통 실행 세션(날짜, 장 상태, base report, history/order 서비스)과
-     활성 target 필터링은 `strategy_execution_lifecycle.py`가 맡습니다.
+     활성 target 필터링은 `strategy_execution_lifecycle.py`가 맡고, 전략별
+     실행기와 주문 제출/재시도 흐름은 `strategy_runners.py`, 수동 RAOEO 현금
+     조달은 `strategy_cash_funding.py`로 분리되어 있습니다.
 
 2. **Centralized Market Status (시장 상태 중앙 관리)**:
    - composition root가 주입한 market-status adapter를 통해 휴장일 및 장 운영

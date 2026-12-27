@@ -2,42 +2,19 @@
 """
 Strategy execution application service.
 
-This module handles the orchestration of strategy execution:
-1. Unified 6-step flow for all strategies
-2. Centralized market status & history management
-3. Single integrated history file (strategy_history.json)
+This module owns StrategyExecutionRuntime, StrategyRunContext, history date
+normalization, and compatibility entry points while delegating concrete
+strategy execution and manual cash funding to dedicated modules.
 """
-import logging
 import threading
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import requests
-
-from application.execution_recovery_service import (
-    has_ambiguous_order,
-    mark_ambiguous_order_error,
-    restore_history_orders,
-)
+from application import strategy_cash_funding, strategy_runners
 from application.order_report_service import OrderReportService
 from application.order_submission_service import DurableOrderSubmissionService
-from application.strategy_execution_lifecycle import (
-    active_targets,
-    begin_strategy_execution,
-    history_for_date,
-    target_order_enabled,
-)
-from application.strategy_history_repository import (
-    build_merged_history_entries as _build_merged_history_entries,
-)
-from application.strategy_history_repository import (
-    build_order_history_entry as _build_order_history_entry,
-)
-from application.strategy_history_repository import (
-    build_strategy_history_data as _build_strategy_history_data,
-)
 from application.strategy_history_repository import (
     save_cash_funding_result as _save_cash_funding_result,
 )
@@ -49,14 +26,48 @@ from application.strategy_run_service import (
     StrategyMarketDataService,
     StrategyRunService,
 )
+from application.strategy_runners import (
+    calculate_raoeo_reserved_cash as _calculate_raoeo_reserved_cash,
+)
+from application.strategy_runners import (
+    handle_raoeo_history as _handle_raoeo_history,
+)
+from application.strategy_runners import (
+    retry_failed_history_orders as _retry_failed_history_orders,
+)
 from domain.strategy import raoeo, rebalancing, value_averaging
-from domain.strategy.base import OrderSide, StrategyOrder, StrategyStatus
+from domain.strategy.base import StrategyOrder
 from domain.strategy.constants import (
     STRATEGY_HISTORY_COMPACT_DATE_RE,
     STRATEGY_HISTORY_DATE_RE,
     TZ_ET,
 )
 from domain.strategy.pricing import resolve_current_price
+
+__all__ = [
+    "StrategyExecutionDependencies",
+    "StrategyExecutionRuntime",
+    "StrategyRunContext",
+    "OrderReportService",
+    "StrategyHistoryService",
+    "configure_strategy_execution",
+    "get_market_data",
+    "normalize_strategy_history_date",
+    "clear_strategy_history_for_date",
+    "prepare_raoeo_cash_funding",
+    "execute_raoeo_cash_funding",
+    "save_raoeo_cash_funding_result",
+    "run_raoeo_strategy",
+    "run_va_strategy",
+    "run_strategy_suite",
+    "run_rebalancing_strategy",
+    "raoeo",
+    "value_averaging",
+    "rebalancing",
+    "_handle_raoeo_history",
+    "_retry_failed_history_orders",
+    "_calculate_raoeo_reserved_cash",
+]
 
 
 @dataclass(frozen=True)
@@ -116,32 +127,56 @@ class StrategyExecutionRuntime:
 
     def run_raoeo(self, *, execute: bool = False, **kwargs: Any) -> Dict[str, Any]:
         with self._execution_lock:
-            return _run_raoeo_strategy(
-                dependencies=self.dependencies,
+            run_context = kwargs.get("context") or self._build_run_context()
+            return strategy_runners.run_raoeo_strategy(
+                today_str=datetime.now(TZ_ET).strftime("%Y-%m-%d"),
+                load_strategy_config=self.dependencies.load_strategy_config,
+                get_market_status=self.dependencies.get_market_status,
+                history_service=self.history_service(),
+                order_report_service=self.order_report_service(),
+                get_market_data=run_context.get_market_data,
                 execute=execute,
-                context=kwargs.get("context"),
             )
 
     def run_value_averaging(
         self, *, execute: bool = False, **kwargs: Any
     ) -> Dict[str, Any]:
         with self._execution_lock:
-            return _run_va_strategy(
-                dependencies=self.dependencies,
+            run_context = kwargs.get("context") or self._build_run_context()
+            return strategy_runners.run_va_strategy(
+                today_str=datetime.now(TZ_ET).strftime("%Y-%m-%d"),
+                load_strategy_config=self.dependencies.load_strategy_config,
+                get_market_status=self.dependencies.get_market_status,
+                history_service=self.history_service(),
+                order_report_service=self.order_report_service(),
+                get_market_data=run_context.get_market_data,
                 execute=execute,
                 market_snapshot=kwargs.get("market_snapshot"),
-                context=kwargs.get("context"),
             )
 
     def run_rebalancing(
         self, *, execute: bool = False, **kwargs: Any
     ) -> Dict[str, Any]:
         with self._execution_lock:
-            return _run_rebalancing_strategy(
-                dependencies=self.dependencies,
+            market_data_service = kwargs.get("market_data_service")
+            get_market_data = (
+                market_data_service.get_market_data
+                if market_data_service is not None
+                else lambda **data_kwargs: self.market_data_service().get_market_data(
+                    **data_kwargs
+                )
+            )
+            return strategy_runners.run_rebalancing_strategy(
+                today_str=datetime.now(TZ_ET).strftime("%Y-%m-%d"),
+                load_strategy_config=self.dependencies.load_strategy_config,
+                get_market_status=self.dependencies.get_market_status,
+                history_service=self.history_service(),
+                order_report_service=self.order_report_service(),
+                get_market_data=get_market_data,
+                get_orderable_usd=self.dependencies.get_orderable_usd,
+                orderable_usd_cache=self.dependencies.orderable_usd_cache,
                 execute=execute,
                 orderable_cache_key=kwargs.get("orderable_cache_key", ""),
-                market_data_service=kwargs.get("market_data_service"),
                 get_orderable_usd_port=kwargs.get("get_orderable_usd_port"),
             )
 
@@ -165,104 +200,47 @@ class StrategyExecutionRuntime:
 
     def prepare_cash_funding(
         self,
-        raoeo_report: Optional[Dict] = None,
+        raoeo_report: Optional[Dict[str, Any]] = None,
         context: Optional["StrategyRunContext"] = None,
-    ) -> Tuple[Any, Dict]:
-        if raoeo_report is None:
-            raoeo_report = self.run_raoeo(execute=False)
-
-        pending_orders = raoeo_report.get("pending_orders", [])
-        reference_buy = next(
-            (order for order in pending_orders if order.side == OrderSide.BUY),
-            None,
-        )
-        report_info = raoeo_report.get("info", {})
-        holdings = report_info.get("holdings")
-        prices = report_info.get("current_prices", {})
-        if holdings is None:
-            run_context = context or self._build_run_context()
-            holdings, prices = run_context.get_market_data(
-                force_refresh=True,
-                include_cash_ticker=True,
-            )
-
-        orderable_usd = self._report_orderable_usd(report_info)
-        if orderable_usd is None:
-            orderable_usd = (
-                self.dependencies.get_orderable_usd(
-                    reference_buy.symbol, reference_buy.price
-                )
-                if reference_buy
-                else 0.0
-            )
-        return raoeo.calculate_cash_funding_order(
-            orders=pending_orders,
-            portfolio=holdings,
-            current_prices=prices,
-            cash_ticker=self.dependencies.load_strategy_config().get("cash_ticker", ""),
-            orderable_usd=orderable_usd,
+    ) -> Tuple[Any, Dict[str, Any]]:
+        run_context = context or self._build_run_context()
+        return strategy_cash_funding.prepare_cash_funding(
+            raoeo_report=raoeo_report,
+            run_raoeo_preview=lambda: self.run_raoeo(execute=False),
+            get_market_data=run_context.get_market_data,
+            strategy_broker_name=self.dependencies.strategy_broker_name,
+            get_orderable_usd=self.dependencies.get_orderable_usd,
+            load_strategy_config=self.dependencies.load_strategy_config,
         )
 
     def execute_cash_funding(
         self,
-        raoeo_report: Optional[Dict] = None,
+        raoeo_report: Optional[Dict[str, Any]] = None,
         context: Optional["StrategyRunContext"] = None,
-    ) -> Tuple[Any, Dict]:
+    ) -> Tuple[Any, Dict[str, Any]]:
         order, info = self.prepare_cash_funding(raoeo_report, context=context)
         if not info.get("required") or order is None:
             return None, info
 
         with self._execution_lock:
-            def persist_intent(submission_orders: List[StrategyOrder]) -> None:
-                submitted_order = submission_orders[0]
-                _save_cash_funding_result(
-                    self.history_service(),
-                    datetime.now(TZ_ET).strftime("%Y-%m-%d"),
-                    {
-                        "order": submitted_order,
-                        "success": False,
-                        "message": "Submission started; reconcile before retrying.",
-                        "ambiguous": True,
-                    },
-                )
-
-            results = self.order_submission_service().submit(
-                [order],
-                persist_intent=persist_intent,
+            return strategy_cash_funding.execute_cash_funding(
+                order=order,
+                info=info,
+                today_str=datetime.now(TZ_ET).strftime("%Y-%m-%d"),
+                history_service=self.history_service(),
+                order_submission_service=self.order_submission_service(),
+                sleep=time.sleep,
             )
-            result = results[0]
-            success, message = result["success"], result["message"]
-            result = {
-                "order": order,
-                "success": success,
-                "message": message,
-                "ambiguous": message.startswith("[AMBIGUOUS]"),
-            }
-            if success:
-                logging.info("Cash funding sale accepted. Waiting 5s before strategy execution...")
-                time.sleep(5)
-            return result, info
 
-    def save_cash_funding_result(self, today_str: str, result: Dict) -> List[Dict]:
-        order = result.get("order") if result else None
-        if order is None:
-            return []
-
+    def save_cash_funding_result(
+        self, today_str: str, result: Dict[str, Any]
+    ) -> List[Dict[str, Any]]:
         with self._execution_lock:
-            return _save_cash_funding_result(
-                self.history_service(), today_str, result
+            return strategy_cash_funding.save_cash_funding_result(
+                history_service=self.history_service(),
+                today_str=today_str,
+                result=result,
             )
-
-    def _report_orderable_usd(self, report_info: Dict) -> Any:
-        if self.dependencies.strategy_broker_name() != "toss":
-            return None
-        usd_cash = report_info.get("holdings", {}).get("USD cash", {})
-        if usd_cash.get("type") != "CASH":
-            return None
-        try:
-            return float(usd_cash.get("qty", 0.0))
-        except (TypeError, ValueError):
-            return None
 
     def _build_run_context(self) -> "StrategyRunContext":
         return StrategyRunContext(
@@ -313,11 +291,11 @@ class StrategyRunContext:
     def __init__(
         self,
         *,
-        get_market_data: Callable[..., Tuple[Dict, Dict]],
+        get_market_data: Callable[..., Tuple[Dict[str, Any], Dict[str, float]]],
         load_strategy_config: Callable[[], Dict[str, Any]],
         fetch_prices: Callable[[List[str]], Dict[str, float]],
     ):
-        self._market_snapshot: Optional[Tuple[Dict, Dict]] = None
+        self._market_snapshot: Optional[Tuple[Dict[str, Any], Dict[str, float]]] = None
         self._get_market_data = get_market_data
         self._load_strategy_config = load_strategy_config
         self._fetch_prices = fetch_prices
@@ -326,7 +304,7 @@ class StrategyRunContext:
         self,
         force_refresh: bool = True,
         include_cash_ticker: bool = False,
-    ) -> Tuple[Dict, Dict]:
+    ) -> Tuple[Dict[str, Any], Dict[str, float]]:
         if self._market_snapshot is None:
             if include_cash_ticker:
                 self._market_snapshot = self._get_market_data(
@@ -372,14 +350,10 @@ def _build_strategy_run_context() -> StrategyRunContext:
     )
 
 
-# -------------------------------------------------------------------------
-# Common Helpers
-# -------------------------------------------------------------------------
-
 def get_market_data(
     force_refresh: bool = False,
     include_cash_ticker: bool = False,
-) -> Tuple[Dict, Dict]:
+) -> Tuple[Dict[str, Any], Dict[str, float]]:
     """
     Fetch current portfolio and prices for all configured strategy targets.
     Returns: (portfolio_holdings, current_prices_map)
@@ -389,40 +363,6 @@ def get_market_data(
         include_cash_ticker=include_cash_ticker,
     )
 
-
-def _get_runtime_rebalancing_orderable_usd(
-    dependencies: StrategyExecutionDependencies,
-    symbol: str,
-    order_price: float,
-    cache_key: str = "",
-) -> float:
-    if not cache_key:
-        return dependencies.get_orderable_usd(symbol, order_price)
-    cache = dependencies.orderable_usd_cache
-    if cache_key not in cache:
-        cache.clear()
-        cache[cache_key] = dependencies.get_orderable_usd(symbol, order_price)
-    return cache[cache_key]
-
-
-def _build_base_report(today_str: str, market_status: Dict) -> Dict:
-    """Create base report structure used by all strategies."""
-    return {
-        "date": today_str,
-        "status": None,
-        "market_status": market_status,
-        "orders": [],
-        "succeeded_orders": [],
-        "pending_orders": [],
-        "execution_results": [],
-        "info": {},
-        "error": None,
-    }
-
-
-# -------------------------------------------------------------------------
-# Unified History Management
-# -------------------------------------------------------------------------
 
 def _load_history() -> list:
     """Load unified strategy history."""
@@ -455,162 +395,12 @@ def clear_strategy_history_for_date(target_date: str = "") -> Dict[str, Any]:
     return _legacy_runtime().clear_history(target_date)
 
 
-def _persist_submission_intent(
-    *,
-    today_str: str,
-    strategy_key: str,
-    report: Dict,
-    history_service: StrategyHistoryService,
-    extra_fields: Optional[Dict] = None,
-    orders_to_submit: Optional[List[StrategyOrder]] = None,
-    succeeded_orders: Optional[List[StrategyOrder]] = None,
-) -> None:
-    """Durably block retries before sending any order to a broker."""
-    orders_to_submit = orders_to_submit or report.get("orders", [])
-
-    intent_data = _build_strategy_history_data(
-        report,
-        strategy_key,
-        extra_fields=extra_fields,
-    )
-    intent_data["status"] = StrategyStatus.PARTIAL.value
-    intent_data["orders"] = [
-        _build_order_history_entry(order, True, "Success")
-        for order in succeeded_orders or []
-    ] + [
-        _build_order_history_entry(
-            order,
-            False,
-            "Submission started; reconcile before retrying.",
-            ambiguous=True,
-        )
-        for order in orders_to_submit
-    ]
-    _save_strategy_to_history(
-        today_str,
-        strategy_key,
-        intent_data,
-        history_service=history_service,
-    )
-
-
-def _submit_strategy_orders(
-    *,
-    report: Dict,
-    strategy_key: str,
-    today_str: str,
-    orders: List[StrategyOrder],
-    history_service: StrategyHistoryService,
-    order_report_service: OrderReportService,
-    extra_fields: Optional[Dict] = None,
-    succeeded_orders: Optional[List[StrategyOrder]] = None,
-    sell_first: bool = False,
-    sell_wait_seconds: int = 0,
-) -> List[Dict]:
-    """Submit orders through the single durable strategy submission boundary."""
-    preserved_orders = succeeded_orders or []
-
-    def persist_intent(submission_orders: List[StrategyOrder]) -> None:
-        _persist_submission_intent(
-            today_str=today_str,
-            strategy_key=strategy_key,
-            report=report,
-            history_service=history_service,
-            extra_fields=extra_fields,
-            orders_to_submit=submission_orders,
-            succeeded_orders=preserved_orders,
-        )
-
-    def persist_outcome(results: List[Dict]) -> None:
-        _apply_execution_results(report, orders, results)
-        save_data = _build_strategy_history_data(
-            report,
-            strategy_key,
-            extra_fields=extra_fields,
-        )
-        if preserved_orders:
-            report["succeeded_orders"] = preserved_orders + report["succeeded_orders"]
-            report["orders"] = preserved_orders + orders
-            save_data["orders"] = _build_merged_history_entries(
-                preserved_orders,
-                results,
-            )
-        _save_strategy_to_history(
-            today_str,
-            strategy_key,
-            save_data,
-            history_service=history_service,
-        )
-
-    return DurableOrderSubmissionService(order_report_service).submit(
-        orders,
-        persist_intent=persist_intent,
-        persist_outcome=persist_outcome,
-        sell_first=sell_first,
-        sell_wait_seconds=sell_wait_seconds,
-    )
-
-
-def _apply_execution_results(
-    report: Dict,
-    orders: List[StrategyOrder],
-    results: List[Dict],
-) -> None:
-    """Store execution results and derive report status/order buckets."""
-    report["execution_results"] = results
-    report["status"] = _execution_status(orders, results)
-    report["succeeded_orders"] = [
-        result["order"] for result in results if result["success"]
-    ]
-    report["pending_orders"] = [
-        result["order"] for result in results if not result["success"]
-    ]
-
-
-def _execution_status(
-    orders: List[StrategyOrder],
-    results: List[Dict],
-) -> StrategyStatus:
-    success_count = sum(1 for result in results if result["success"])
-    if success_count == len(orders):
-        return StrategyStatus.EXECUTED
-    return StrategyStatus.PARTIAL
-
-
-def _retry_failed_history_orders(
-    report: Dict,
-    strategy_key: str,
-    today_str: str,
-    succeeded: List[StrategyOrder],
-    failed: List[StrategyOrder],
-    extra_fields: Optional[Dict] = None,
-    sell_first: bool = False,
-    sell_wait_seconds: int = 0,
-    *,
-    order_report_service: OrderReportService,
-    history_service: StrategyHistoryService,
-) -> None:
-    report["orders"] = succeeded + failed
-    _submit_strategy_orders(
-        report=report,
-        strategy_key=strategy_key,
-        today_str=today_str,
-        orders=failed,
-        history_service=history_service,
-        order_report_service=order_report_service,
-        extra_fields=extra_fields,
-        succeeded_orders=succeeded,
-        sell_first=sell_first,
-        sell_wait_seconds=sell_wait_seconds,
-    )
-
-
 def _save_strategy_to_history(
     today_str: str,
     strategy_key: str,
-    strategy_data: Dict,
+    strategy_data: Dict[str, Any],
     history_service: Optional[StrategyHistoryService] = None,
-):
+) -> None:
     """Save a strategy's result to the unified history file."""
     service = history_service or StrategyHistoryService(
         load=_load_history,
@@ -620,9 +410,9 @@ def _save_strategy_to_history(
 
 
 def prepare_raoeo_cash_funding(
-    raoeo_report: Optional[Dict] = None,
+    raoeo_report: Optional[Dict[str, Any]] = None,
     context: Optional[StrategyRunContext] = None,
-) -> Tuple[Any, Dict]:
+) -> Tuple[Any, Dict[str, Any]]:
     """Calculate a manual cash-ticker funding order for pending RAOEO buys."""
     return _legacy_runtime().prepare_cash_funding(
         raoeo_report,
@@ -631,9 +421,9 @@ def prepare_raoeo_cash_funding(
 
 
 def execute_raoeo_cash_funding(
-    raoeo_report: Optional[Dict] = None,
+    raoeo_report: Optional[Dict[str, Any]] = None,
     context: Optional[StrategyRunContext] = None,
-) -> Tuple[Any, Dict]:
+) -> Tuple[Any, Dict[str, Any]]:
     """Compatibility entry point routed through the durable runtime flow."""
     return _legacy_runtime().execute_cash_funding(
         raoeo_report,
@@ -641,7 +431,9 @@ def execute_raoeo_cash_funding(
     )
 
 
-def save_raoeo_cash_funding_result(today_str: str, result: Dict) -> List[Dict]:
+def save_raoeo_cash_funding_result(
+    today_str: str, result: Dict[str, Any]
+) -> List[Dict[str, Any]]:
     """Store a manual funding result without turning it into a retry order."""
     return _save_cash_funding_result(
         StrategyHistoryService(
@@ -651,285 +443,6 @@ def save_raoeo_cash_funding_result(today_str: str, result: Dict) -> List[Dict]:
         today_str,
         result,
     )
-
-
-def _handle_raoeo_history(
-    report: Dict,
-    raoeo_hist: Dict,
-    execute: bool,
-    market_status: Dict,
-    today_str: str,
-    order_report_service: OrderReportService,
-    history_service: StrategyHistoryService,
-) -> None:
-    logging.info(f"RAOEO: Found today's history at {raoeo_hist.get('time', '?')}")
-    succeeded, failed = restore_history_orders(report, raoeo_hist)
-
-    if has_ambiguous_order(raoeo_hist):
-        mark_ambiguous_order_error(report)
-        return
-
-    if not failed:
-        report["status"] = StrategyStatus.EXECUTED
-        logging.info("RAOEO: All orders from history were successful.")
-        return
-
-    if not execute:
-        report["status"] = StrategyStatus.PARTIAL
-        return
-
-    if not market_status["is_market_open"]:
-        report["status"] = StrategyStatus.NON_MARKET_TIME
-        return
-
-    logging.info(f"RAOEO: Re-executing {len(failed)} failed orders.")
-    _retry_failed_history_orders(
-        report,
-        "raoeo",
-        today_str,
-        succeeded,
-        failed,
-        sell_first=True,
-        sell_wait_seconds=5,
-        order_report_service=order_report_service,
-        history_service=history_service,
-    )
-
-
-def _handle_va_history(
-    report: Dict,
-    va_hist: Dict,
-    execute: bool,
-    market_status: Dict,
-    today_str: str,
-    order_report_service: OrderReportService,
-    history_service: StrategyHistoryService,
-) -> None:
-    logging.info(f"VA: Found today's history at {va_hist.get('time', '?')}")
-    succeeded, failed = restore_history_orders(report, va_hist)
-    report["info"]["targets_context"] = va_hist.get("targets_context", {})
-
-    if has_ambiguous_order(va_hist):
-        mark_ambiguous_order_error(report)
-        return
-
-    if not failed:
-        hist_status = va_hist.get("status")
-        try:
-            report["status"] = StrategyStatus(hist_status)
-        except ValueError:
-            report["status"] = StrategyStatus.EXECUTED
-        return
-
-    if not execute:
-        report["status"] = StrategyStatus.PARTIAL
-        return
-
-    if not market_status["is_market_open"]:
-        report["status"] = StrategyStatus.NON_MARKET_TIME
-        return
-
-    _retry_failed_history_orders(
-        report,
-        "va",
-        today_str,
-        succeeded,
-        failed,
-        extra_fields={
-            "targets_context": va_hist.get("targets_context", {}),
-        },
-        order_report_service=order_report_service,
-        history_service=history_service,
-    )
-
-
-def _handle_rebalancing_history(report: Dict, reb_hist: Dict) -> None:
-    logging.info(f"[Rebalancing] Found today's history at {reb_hist.get('time', '?')}")
-    _, failed = restore_history_orders(report, reb_hist)
-    report["info"]["context"] = reb_hist.get("context", {})
-
-    if has_ambiguous_order(reb_hist):
-        mark_ambiguous_order_error(report)
-        return
-
-    if not failed:
-        report["status"] = StrategyStatus.ALREADY_DONE
-    else:
-        report["status"] = StrategyStatus.PARTIAL
-
-
-def _calculate_raoeo_reserved_cash(strategy_config: Dict) -> float:
-    raoeo_conf = strategy_config.get('raoeo', {}).get('targets', {})
-    reserved_cash = 0.0
-
-    for target_config in raoeo_conf.values():
-        if not target_order_enabled(target_config, "buy"):
-            continue
-        seed = float(target_config.get('seed', 0))
-        duration = int(target_config.get('duration', 1))
-        if duration > 0 and seed > 0:
-            reserved_cash += seed / duration
-
-    return reserved_cash
-
-
-def _rebalancing_reference_asset(
-    reb_conf: Dict,
-    holdings: Dict,
-    prices: Dict[str, float],
-) -> Tuple[Any, float]:
-    reference_asset = reb_conf.get("assets", [{}])[0].get("ticker")
-    reference_holding = holdings.get(reference_asset, {}) if reference_asset else {}
-    reference_price = (
-        resolve_current_price(reference_asset, reference_holding, prices)
-        if reference_asset
-        else 0.0
-    )
-    return reference_asset, reference_price
-
-
-def _rebalancing_history_context(calc_info: Dict) -> Dict:
-    return {
-        "seed": calc_info.get("seed"),
-        "orderable_usd": calc_info.get("orderable_usd"),
-        "total_available": calc_info.get("total_available"),
-        "scale_factor": calc_info.get("scale_factor"),
-        "asset_status": calc_info.get("asset_status", {}),
-    }
-
-
-# -------------------------------------------------------------------------
-# RAOEO Execution
-# -------------------------------------------------------------------------
-
-def _run_raoeo_strategy(
-    *,
-    dependencies: StrategyExecutionDependencies,
-    execute: bool = False,
-    context: Optional[StrategyRunContext] = None,
-) -> Dict[str, Any]:
-    """
-    Run RAOEO strategy with unified 6-step flow.
-    """
-    today_str = datetime.now(TZ_ET).strftime("%Y-%m-%d")
-    history_service = _history_service_for(dependencies)
-    order_report_service = OrderReportService(
-        execute_order=dependencies.execute_order,
-        sleep=time.sleep,
-    )
-    session = begin_strategy_execution(
-        today=today_str,
-        get_market_status=dependencies.get_market_status,
-        build_report=_build_base_report,
-        history_service=history_service,
-        order_report_service=order_report_service,
-    )
-    market_status = session.market_status
-    report = session.report
-
-    try:
-        # Step 1: Check enabled
-        strategy_config = dependencies.load_strategy_config()
-        raoeo_section = strategy_config.get('raoeo', {})
-
-        if not raoeo_section.get('enabled', True):
-            report["status"] = StrategyStatus.DISABLED
-            return report
-
-        enabled_targets = active_targets(strategy_config, "raoeo")
-
-        if not enabled_targets:
-            report["status"] = StrategyStatus.DISABLED
-            return report
-
-        # Step 2: Market status (already determined above)
-
-        # Step 3: Check today's history
-        hist_data = history_service.load_history()
-        today_entry = history_for_date(hist_data, today_str)
-        raoeo_hist = today_entry.get("raoeo") if today_entry else None
-
-        if raoeo_hist and raoeo_hist.get("orders"):
-            _handle_raoeo_history(
-                report,
-                raoeo_hist,
-                execute,
-                market_status,
-                today_str,
-                order_report_service=order_report_service,
-                history_service=history_service,
-            )
-            return report
-
-        # Step 5: No history — calculate only when the market is open
-        if not market_status["is_market_open"]:
-            report["status"] = StrategyStatus.NON_MARKET_TIME
-            return report
-
-        run_context = context or StrategyRunContext(
-            get_market_data=StrategyExecutionRuntime(dependencies)
-            .market_data_service()
-            .get_market_data,
-            load_strategy_config=dependencies.load_strategy_config,
-            fetch_prices=dependencies.fetch_prices,
-        )
-        holdings, prices = run_context.get_market_data(force_refresh=True)
-        report["info"]["holdings"] = holdings
-        report["info"]["current_prices"] = prices
-
-        orders, calc_info = raoeo.calculate_orders(
-            targets_config=enabled_targets,
-            portfolio=holdings,
-            current_prices=prices,
-            history_data=hist_data,
-            today_date=today_str,
-        )
-        report["orders"] = orders
-        report["pending_orders"] = orders
-        report["info"].update(calc_info)
-
-        if not orders:
-            report["status"] = StrategyStatus.SKIPPED
-            if execute and report["info"].get("skipped_buy_budgets"):
-                save_data = _build_strategy_history_data(report, "raoeo")
-                _save_strategy_to_history(
-                    today_str, "raoeo", save_data, history_service=history_service
-                )
-            return report
-
-        # Step 6: Execute if requested
-        if not execute:
-            if not market_status["is_market_open"]:
-                report["status"] = StrategyStatus.NON_MARKET_TIME
-            else:
-                report["status"] = StrategyStatus.SKIPPED
-            return report
-
-        if not market_status["is_market_open"]:
-            report["status"] = StrategyStatus.NON_MARKET_TIME
-            return report
-
-        _submit_strategy_orders(
-            report=report,
-            strategy_key="raoeo",
-            today_str=today_str,
-            orders=orders,
-            history_service=history_service,
-            order_report_service=order_report_service,
-            sell_first=True,
-            sell_wait_seconds=5,
-        )
-
-    except requests.exceptions.Timeout as e:
-        logging.error(f"[API Timeout] RAOEO Service Timeout Error: {e}", exc_info=True)
-        report["status"] = StrategyStatus.ERROR
-        report["error"] = "API Timeout"
-    except Exception as e:
-        logging.error(f"RAOEO Service Error: {e}", exc_info=True)
-        report["status"] = StrategyStatus.ERROR
-        report["error"] = str(e)
-
-    return report
 
 
 def run_raoeo_strategy(
@@ -943,148 +456,9 @@ def run_raoeo_strategy(
     )
 
 
-# -------------------------------------------------------------------------
-# Value Averaging Execution
-# -------------------------------------------------------------------------
-
-def _run_va_strategy(
-    *,
-    dependencies: StrategyExecutionDependencies,
-    execute: bool = False,
-    market_snapshot: Optional[Tuple[Dict, Dict]] = None,
-    context: Optional[StrategyRunContext] = None,
-    history_service: Optional[StrategyHistoryService] = None,
-) -> Dict[str, Any]:
-    """
-    Run Value Averaging strategy with unified 6-step flow.
-    """
-    today_str = datetime.now(TZ_ET).strftime("%Y-%m-%d")
-    history_service = history_service or _history_service_for(dependencies)
-    order_report_service = OrderReportService(
-        execute_order=dependencies.execute_order,
-        sleep=time.sleep,
-    )
-    session = begin_strategy_execution(
-        today=today_str,
-        get_market_status=dependencies.get_market_status,
-        build_report=_build_base_report,
-        history_service=history_service,
-        order_report_service=order_report_service,
-    )
-    market_status = session.market_status
-    report = session.report
-
-    try:
-        # Step 1: Check enabled
-        strategy_config = dependencies.load_strategy_config()
-        va_section = strategy_config.get('value_averaging', {})
-
-        if not va_section.get('enabled', True):
-            report["status"] = StrategyStatus.DISABLED
-            return report
-
-        enabled_targets = active_targets(strategy_config, "value_averaging")
-
-        if not enabled_targets:
-            report["status"] = StrategyStatus.DISABLED
-            return report
-
-        # Step 2: Market status (already determined)
-
-        # Step 3: Check today's history
-        hist_data = history_service.load_history()
-        today_entry = history_for_date(hist_data, today_str)
-        va_hist = today_entry.get("va") if today_entry else None
-
-        if va_hist:
-            _handle_va_history(
-                report,
-                va_hist,
-                execute,
-                market_status,
-                today_str,
-                order_report_service=order_report_service,
-                history_service=history_service,
-            )
-            return report
-
-        # Step 5: No history — calculate only when the market is open
-        if not market_status["is_market_open"]:
-            report["status"] = StrategyStatus.NON_MARKET_TIME
-            return report
-
-        if market_snapshot is not None:
-            holdings, prices = market_snapshot
-        else:
-            run_context = context or StrategyRunContext(
-                get_market_data=StrategyExecutionRuntime(dependencies)
-                .market_data_service()
-                .get_market_data,
-                load_strategy_config=dependencies.load_strategy_config,
-                fetch_prices=dependencies.fetch_prices,
-            )
-            holdings, prices = run_context.get_market_data(force_refresh=True)
-
-        # VA needs history for day_count calculation
-        orders, context_map = value_averaging.calculate_orders(
-            targets_config=enabled_targets,
-            portfolio=holdings,
-            current_prices=prices,
-            history_data=hist_data,
-            today_date=today_str
-        )
-
-        targets_context = {
-            t: {"day_count": ctx.get("day_count", 0)} for t, ctx in context_map.items()
-        }
-        report["orders"] = orders
-        report["pending_orders"] = orders
-        report["info"]["targets_context"] = targets_context
-        report["info"]["context_map"] = context_map
-
-        if not orders:
-            report["status"] = StrategyStatus.SKIPPED
-        elif not execute:
-            report["status"] = StrategyStatus.NON_MARKET_TIME if not market_status["is_market_open"] else StrategyStatus.SKIPPED
-        elif not market_status["is_market_open"]:
-            report["status"] = StrategyStatus.NON_MARKET_TIME
-        else:
-            _submit_strategy_orders(
-                report=report,
-                strategy_key="va",
-                today_str=today_str,
-                orders=orders,
-                history_service=history_service,
-                order_report_service=order_report_service,
-                extra_fields={"targets_context": targets_context},
-            )
-
-        # Save history (always save for VA — day_count tracking)
-        if not execute or not orders or not market_status["is_market_open"]:
-            save_data = _build_strategy_history_data(
-                report,
-                "va",
-                extra_fields={"targets_context": targets_context},
-            )
-            _save_strategy_to_history(
-                today_str, "va", save_data, history_service=history_service
-            )
-
-    except requests.exceptions.Timeout as e:
-        logging.error(f"[API Timeout] VA Service Timeout Error: {e}", exc_info=True)
-        report["status"] = StrategyStatus.ERROR
-        report["error"] = "API Timeout"
-    except Exception as e:
-        logging.error(f"VA Service Error: {e}", exc_info=True)
-        report["status"] = StrategyStatus.ERROR
-        report["error"] = str(e)
-
-    return report
-
-
 def run_va_strategy(
     execute: bool = False,
-    market_snapshot: Optional[Tuple[Dict, Dict]] = None,
+    market_snapshot: Optional[Tuple[Dict[str, Any], Dict[str, float]]] = None,
     context: Optional[StrategyRunContext] = None,
 ) -> Dict[str, Any]:
     """Compatibility entry point for callers not yet composed with a runtime."""
@@ -1104,138 +478,6 @@ def run_strategy_suite(
         execute=execute,
         context=context or _build_strategy_run_context(),
     )
-
-
-# -------------------------------------------------------------------------
-# Rebalancing Execution
-# -------------------------------------------------------------------------
-
-def _run_rebalancing_strategy(
-    *,
-    dependencies: StrategyExecutionDependencies,
-    execute: bool = False,
-    orderable_cache_key: str = "",
-    history_service: Optional[StrategyHistoryService] = None,
-    market_data_service: Optional[Any] = None,
-    get_orderable_usd_port: Optional[Callable[[str, float], float]] = None,
-) -> Dict[str, Any]:
-    """
-    Run Rebalancing strategy with unified 6-step flow.
-    """
-    today_str = datetime.now(TZ_ET).strftime("%Y-%m-%d")
-    history_service = history_service or _history_service_for(dependencies)
-    order_report_service = OrderReportService(
-        execute_order=dependencies.execute_order,
-        sleep=time.sleep,
-    )
-    session = begin_strategy_execution(
-        today=today_str,
-        get_market_status=dependencies.get_market_status,
-        build_report=_build_base_report,
-        history_service=history_service,
-        order_report_service=order_report_service,
-    )
-    market_status = session.market_status
-    report = session.report
-
-    try:
-        # Step 1: Check enabled
-        strategy_config = dependencies.load_strategy_config()
-        reb_conf = strategy_config.get('rebalancing', {})
-
-        if not reb_conf.get('enabled', False):
-            report["status"] = StrategyStatus.DISABLED
-            return report
-
-        # Step 2: Market status (already determined)
-
-        # Step 3: Check today's history
-        hist_data = history_service.load_history()
-        today_entry = history_for_date(hist_data, today_str)
-        reb_hist = today_entry.get("rebalancing") if today_entry else None
-
-        if reb_hist and reb_hist.get("orders"):
-            _handle_rebalancing_history(report, reb_hist)
-            return report
-
-        # Step 5: No history — calculate only when the market is open
-        if not market_status["is_market_open"]:
-            report["status"] = StrategyStatus.NON_MARKET_TIME
-            return report
-
-        # Load market data (portfolio + prices)
-        market_data_service = market_data_service or StrategyExecutionRuntime(
-            dependencies
-        ).market_data_service()
-        holdings, prices = market_data_service.get_market_data(force_refresh=True)
-
-        # RAOEO budget reservation
-        raoeo_daily_total = _calculate_raoeo_reserved_cash(strategy_config)
-        reference_asset, reference_price = _rebalancing_reference_asset(
-            reb_conf,
-            holdings,
-            prices,
-        )
-        orderable_usd = (
-            (
-                _get_runtime_rebalancing_orderable_usd(
-                    dependencies,
-                    reference_asset,
-                    reference_price,
-                    cache_key=orderable_cache_key,
-                )
-                if get_orderable_usd_port is None
-                else get_orderable_usd_port(reference_asset, reference_price)
-            )
-            if reference_asset and reference_price > 0
-            else 0.0
-        )
-
-        # Calculate
-        orders, calc_info = rebalancing.calculate_orders(
-            config=reb_conf,
-            portfolio=holdings,
-            current_prices=prices,
-            orderable_usd=orderable_usd,
-            reserved_cash=raoeo_daily_total
-        )
-
-        report["orders"] = orders
-        report["pending_orders"] = orders
-        report["info"].update(calc_info)
-
-        if not orders:
-            report["status"] = StrategyStatus.SKIPPED
-            return report
-
-        # Step 6: Execute if requested
-        if not execute:
-            report["status"] = StrategyStatus.SKIPPED
-            return report
-
-        history_context = _rebalancing_history_context(calc_info)
-        _submit_strategy_orders(
-            report=report,
-            strategy_key="rebalancing",
-            today_str=today_str,
-            orders=orders,
-            history_service=history_service,
-            order_report_service=order_report_service,
-            extra_fields={"context": history_context},
-            sell_first=True,
-            sell_wait_seconds=60,
-        )
-
-    except requests.exceptions.Timeout as e:
-        logging.error(f"[API Timeout] Rebalancing Service Timeout Error: {e}", exc_info=True)
-        report["status"] = StrategyStatus.ERROR
-        report["error"] = "API Timeout"
-    except Exception as e:
-        logging.error(f"Rebalancing Service Error: {e}", exc_info=True)
-        report["status"] = StrategyStatus.ERROR
-        report["error"] = str(e)
-
-    return report
 
 
 def run_rebalancing_strategy(
