@@ -2,14 +2,14 @@
 """Application-owned facade for Toss strategy trading operations."""
 
 import logging
-import os
 from typing import Dict, Tuple
 
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
-from infrastructure.runtime_settings import ENV_TRUE_VALUES
+from infrastructure import trading_configuration as trading_config
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import load_access_token
+from infrastructure.toss.client import parse_toss_float
 from infrastructure.toss.rest.orders import create_order, get_buying_power
 from infrastructure.toss.rest.stocks import get_stock_warnings
 
@@ -25,10 +25,7 @@ _BLOCKING_BUY_WARNING_TYPES = frozenset({
 
 
 def _is_buy_warning_guard_enabled() -> bool:
-    return (
-        os.environ.get("TOSS_ENABLE_BUY_WARNING_GUARD", "").strip().lower()
-        in ENV_TRUE_VALUES
-    )
+    return trading_config.is_toss_buy_warning_guard_enabled()
 
 
 def _check_buy_warnings(symbol: str, access_token: str) -> str | None:
@@ -47,11 +44,7 @@ def _check_buy_warnings(symbol: str, access_token: str) -> str | None:
     return None
 
 
-def _to_float(value, field_name: str) -> float:
-    try:
-        return float(str(value).replace(",", ""))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError(f"Toss {field_name} is not numeric: {value!r}") from exc
+_to_float = parse_toss_float
 
 
 def get_orderable_usd(symbol: str, order_price: float) -> float:

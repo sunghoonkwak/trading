@@ -4,18 +4,13 @@
 from typing import Any, Dict, Optional, Tuple
 
 from domain.portfolio.scope import TOSS_ACCOUNT_NAME, empty_portfolio_source
+from infrastructure.toss.client import parse_toss_float
 
 TOSS_ACCOUNT_KEY = TOSS_ACCOUNT_NAME
 TOSS_DEFAULT_ACCOUNT_SEQ = 1
 
 _empty_source = empty_portfolio_source
-
-
-def _to_float(value: Any, field_name: str) -> float:
-    try:
-        return float(str(value).replace(",", ""))
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError(f"Toss {field_name} is not numeric: {value!r}") from exc
+_to_float = parse_toss_float
 
 
 def _toss_market(country: str, currency: str) -> str:

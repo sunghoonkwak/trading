@@ -27,7 +27,7 @@ from infrastructure.config import ConfigFile, _get_config_path, load_json
 from infrastructure.event_pipe import print_viewer
 from infrastructure.text_format import get_fixed_width
 from infrastructure.toss.auth import load_access_token
-from infrastructure.toss.rest.market_data import get_candles, get_prices
+from infrastructure.toss.rest.market_data import get_candles, get_prices, get_prices_batched
 
 _ET_ZONE = ZoneInfo("America/New_York")
 _KST_ZONE = ZoneInfo("Asia/Seoul")
@@ -378,32 +378,34 @@ class TossQuoteTracker:
 
         # 1. Batch current prices (1 REST call for up to 200 symbols)
         try:
-            for start in range(0, len(cleaned), 200):
-                batch = cleaned[start : start + 200]
-                price_items = self._fetch_prices(batch, access_token=token)
-                for item in price_items:
-                    if not isinstance(item, Mapping):
-                        continue
-                    symbol = str(item.get("symbol", "")).strip().upper()
-                    price = _to_positive_float(item.get("lastPrice"))
-                    if not symbol or price is None:
-                        continue
-                    currency = str(item.get("currency", "")).strip().upper() or (
-                        "KRW" if is_krx_symbol(symbol) else "USD"
-                    )
-                    time_str = _format_timestamp_hms(item.get("timestamp"))
-                    with self._lock:
-                        state = self._quotes.get(symbol)
-                        if state is None:
-                            state = _SymbolQuoteState(symbol=symbol, currency=currency)
-                            self._quotes[symbol] = state
-                        if state.price is None:
-                            state.price = price
-                            state.time_str = time_str
-                        state.currency = currency
-                        msg = self._format_quote_message(state)
-                        state.formatted_message = msg
-                    self._emit_viewer("MKT", "INFO", msg, time_str=time_str)
+            price_items = get_prices_batched(
+                cleaned,
+                access_token=token,
+                fetch_prices=self._fetch_prices,
+            )
+            for item in price_items:
+                if not isinstance(item, Mapping):
+                    continue
+                symbol = str(item.get("symbol", "")).strip().upper()
+                price = _to_positive_float(item.get("lastPrice"))
+                if not symbol or price is None:
+                    continue
+                currency = str(item.get("currency", "")).strip().upper() or (
+                    "KRW" if is_krx_symbol(symbol) else "USD"
+                )
+                time_str = _format_timestamp_hms(item.get("timestamp"))
+                with self._lock:
+                    state = self._quotes.get(symbol)
+                    if state is None:
+                        state = _SymbolQuoteState(symbol=symbol, currency=currency)
+                        self._quotes[symbol] = state
+                    if state.price is None:
+                        state.price = price
+                        state.time_str = time_str
+                    state.currency = currency
+                    msg = self._format_quote_message(state)
+                    state.formatted_message = msg
+                self._emit_viewer("MKT", "INFO", msg, time_str=time_str)
         except Exception as exc:
             logging.warning("[TossWS] Initial batch price warm-up failed: %s", exc)
 

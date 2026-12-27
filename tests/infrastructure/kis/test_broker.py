@@ -103,6 +103,31 @@ def test_get_orderable_usd_rejects_malformed_kis_amount(monkeypatch):
         kis_broker.get_orderable_usd("SOXL", 25.40)
 
 
+def test_get_orderable_usd_handles_nasdaq_name_uppercase_column_and_commas(monkeypatch):
+    calls = {}
+    monkeypatch.setattr(
+        kis_broker,
+        "ka",
+        SimpleNamespace(getTREnv=lambda: _FakeTREnv()),
+    )
+    monkeypatch.setattr(
+        kis_broker.trading_config,
+        "get_stock_info",
+        lambda ticker: {"market": "NASDAQ"},
+    )
+
+    def fake_inquire_psamount(**kwargs):
+        calls.update(kwargs)
+        return pd.DataFrame([{"OVRS_ORD_PSBL_AMT": "1,234.56"}])
+
+    monkeypatch.setattr(kis_broker, "inquire_psamount", fake_inquire_psamount)
+
+    amount = kis_broker.get_orderable_usd("QQQM", 200.0)
+
+    assert amount == pytest.approx(1234.56)
+    assert calls["ovrs_excg_cd"] == "NASD"
+
+
 def test_get_orderable_usd_is_blocked_when_kis_rest_api_disabled(monkeypatch):
     monkeypatch.setenv("KIS_ENABLE_REST_API", "false")
     monkeypatch.setattr(

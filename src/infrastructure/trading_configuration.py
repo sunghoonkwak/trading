@@ -62,6 +62,10 @@ def is_kis_market_ws_enabled() -> bool:
     return not is_toss_websocket_enabled()
 
 
+def is_toss_buy_warning_guard_enabled() -> bool:
+    return _env_value("TOSS_ENABLE_BUY_WARNING_GUARD") in ENV_TRUE_VALUES
+
+
 def _find_stock_entry(ticker: str) -> tuple[Optional[str], dict[str, Any]]:
     clean_ticker = strip_market_prefix(ticker).strip()
     for market in ("KR", "US"):
@@ -129,12 +133,8 @@ def strip_market_prefix(ticker: str) -> str:
 
 
 def get_stock_info(ticker: str) -> dict:
-    clean_ticker = strip_market_prefix(ticker).strip()
-    for market in ["KR", "US"]:
-        for stock in CONFIG.get(market, []):
-            if stock.get("ticker") == clean_ticker:
-                return stock
-    return {}
+    _, stock = _find_stock_entry(ticker)
+    return stock
 
 
 def update_stock_name(ticker: str, new_name: str) -> None:

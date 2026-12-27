@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Callable, cast
 from urllib import parse, request
 
@@ -39,6 +39,61 @@ def get_prices(
             urlopen=urlopen,
         ),
     )
+
+
+def get_prices_batched(
+    symbols: Iterable[str],
+    *,
+    access_token: str,
+    chunk_size: int = 200,
+    fetch_prices: Callable[..., list[dict[str, object]]] | None = None,
+) -> list[dict[str, object]]:
+    """Fetch price objects for any number of symbols in 200-symbol batches."""
+    cleaned = list(
+        dict.fromkeys(
+            str(symbol).strip().upper()
+            for symbol in symbols
+            if str(symbol).strip()
+        )
+    )
+    if not cleaned:
+        return []
+
+    fetcher = fetch_prices or get_prices
+    items: list[dict[str, object]] = []
+    for start in range(0, len(cleaned), chunk_size):
+        batch = cleaned[start : start + chunk_size]
+        items.extend(fetcher(batch, access_token=access_token))
+    return items
+
+
+def fetch_last_prices(
+    symbols: Iterable[str],
+    *,
+    access_token: str,
+    chunk_size: int = 200,
+    fetch_prices: Callable[..., list[dict[str, object]]] | None = None,
+) -> dict[str, float]:
+    """Fetch positive ``lastPrice`` values keyed by uppercase symbol."""
+    prices: dict[str, float] = {}
+    for item in get_prices_batched(
+        symbols,
+        access_token=access_token,
+        chunk_size=chunk_size,
+        fetch_prices=fetch_prices,
+    ):
+        if not isinstance(item, Mapping):
+            continue
+        symbol = str(item.get("symbol", "")).strip().upper()
+        if not symbol:
+            continue
+        try:
+            price = float(str(item.get("lastPrice")).replace(",", ""))
+        except (TypeError, ValueError):
+            continue
+        if price > 0:
+            prices[symbol] = price
+    return prices
 
 
 def get_orderbook(

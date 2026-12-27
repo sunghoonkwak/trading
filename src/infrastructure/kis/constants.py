@@ -21,6 +21,9 @@ ORDER_TYPE_LIMIT = ORDER_TYPE_US_LIMIT
 
 EXCHANGE_CODE_MAP = {
     "NAS": "NASD",
+    "NASDAQ": "NASD",
     "NYS": "NYSE",
+    "NYSE": "NYSE",
     "AMS": "AMEX",
+    "AMEX": "AMEX",
 }

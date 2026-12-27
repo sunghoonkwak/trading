@@ -84,14 +84,6 @@ def fetch_toss_portfolio_source() -> Tuple[Dict[str, Any], Optional[str]]:
         return _empty_source(), toss_error
 
 
-def _to_positive_float(value: Any) -> float:
-    try:
-        price = float(str(value).replace(",", ""))
-    except (TypeError, ValueError):
-        return 0.0
-    return price if price > 0 else 0.0
-
-
 def fetch_toss_prices(tickers: Iterable[str]) -> Dict[str, float]:
     """Fetch current prices from Toss market data without KIS fallback."""
     symbols = sorted(
@@ -106,17 +98,9 @@ def fetch_toss_prices(tickers: Iterable[str]) -> Dict[str, float]:
 
     try:
         from infrastructure.toss.auth import load_access_token
-        from infrastructure.toss.rest.market_data import get_prices
+        from infrastructure.toss.rest.market_data import fetch_last_prices
 
-        access_token = load_access_token()
-        prices: Dict[str, float] = {}
-        for start in range(0, len(symbols), 200):
-            for item in get_prices(symbols[start:start + 200], access_token=access_token):
-                symbol = str(item.get("symbol", "")).strip().upper()
-                price = _to_positive_float(item.get("lastPrice"))
-                if symbol and price > 0:
-                    prices[symbol] = price
-        return prices
+        return fetch_last_prices(symbols, access_token=load_access_token())
     except Exception as error:
         logging.warning("[Portfolio] Toss current price fetch failed: %s", error)
         return {}

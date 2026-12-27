@@ -8,7 +8,12 @@ from typing import Callable, cast
 from urllib import parse, request
 
 from infrastructure.toss.auth import DEFAULT_BASE_URL, DEFAULT_TIMEOUT
-from infrastructure.toss.client import get_result, post_json_result, request_json
+from infrastructure.toss.client import (
+    get_result,
+    post_json_result,
+    request_account_result,
+    request_json,
+)
 
 _ORDER_TYPES = {"LIMIT", "MARKET"}
 _CONDITIONAL_TYPES = {"SINGLE", "OCO", "OTO"}
@@ -540,26 +545,15 @@ def _request_conditional_result(
     body: dict[str, object] | None = None,
     expect_result: bool = True,
 ) -> dict[str, object]:
-    api_request = request.Request(
-        f"{base_url.rstrip('/')}{path}",
-        data=json.dumps(body).encode("utf-8") if body is not None else None,
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "X-Tossinvest-Account": str(account_seq),
-            **({"Content-Type": "application/json"} if body is not None else {}),
-        },
+    return request_account_result(
         method=method,
-    )
-    payload = request_json(
-        api_request,
+        url=f"{base_url.rstrip('/')}{path}",
+        account_seq=account_seq,
+        access_token=access_token,
         group=("CONDITIONAL_ORDER" if method != "GET" else "CONDITIONAL_ORDER_HISTORY"),
         action_name=action_name,
         timeout=timeout,
         urlopen=urlopen,
+        body=body,
+        expect_result=expect_result,
     )
-    if not expect_result:
-        return {}
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        raise RuntimeError(f"Toss {action_name} response does not contain result object.")
-    return result

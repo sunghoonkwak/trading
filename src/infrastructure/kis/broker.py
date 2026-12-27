@@ -56,14 +56,39 @@ def _get_order_overseas_stock():
     return order_overseas_stock
 
 
+def resolve_overseas_exchange_code(symbol: str) -> str:
+    """Resolve KIS 4-letter overseas exchange code (NASD/NYSE/AMEX) for a symbol."""
+    stock_info = trading_config.get_stock_info(symbol)
+    market = str(stock_info.get("market", "NASD")).strip().upper()
+    return EXCHANGE_CODE_MAP.get(market, market)
+
+
+def parse_overseas_orderable_usd(result) -> float:
+    """Extract numeric ``ovrs_ord_psbl_amt`` from a KIS ``inquire_psamount`` frame."""
+    if result is None or result.empty:
+        raise RuntimeError("KIS did not return overseas orderable USD.")
+    row = result.iloc[0]
+    column = next(
+        (key for key in ("ovrs_ord_psbl_amt", "OVRS_ORD_PSBL_AMT") if key in result),
+        None,
+    )
+    if column is None:
+        raise RuntimeError("KIS did not return overseas orderable USD.")
+    amount = row[column]
+    try:
+        return float(str(amount).replace(",", ""))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"KIS overseas orderable USD is not numeric: {amount!r}"
+        ) from exc
+
+
 def get_orderable_usd(symbol: str, order_price: float) -> float:
     """Return KIS overseas buying power for a representative USD buy."""
     if not trading_config.is_kis_rest_api_enabled():
         raise RuntimeError("KIS REST API is disabled")
 
-    stock_info = trading_config.get_stock_info(symbol)
-    market = stock_info.get("market", "NASD")
-    ovrs_excg_cd = EXCHANGE_CODE_MAP.get(market, market)
+    ovrs_excg_cd = resolve_overseas_exchange_code(symbol)
     trenv = _get_kis_auth().getTREnv()
 
     result = _get_inquire_psamount()(
@@ -74,15 +99,7 @@ def get_orderable_usd(symbol: str, order_price: float) -> float:
         item_cd=symbol,
         env_dv="real",
     )
-    if result is None or result.empty or "ovrs_ord_psbl_amt" not in result:
-        raise RuntimeError("KIS did not return overseas orderable USD.")
-    amount = result.iloc[0]["ovrs_ord_psbl_amt"]
-    try:
-        return float(amount)
-    except (TypeError, ValueError) as exc:
-        raise RuntimeError(
-            f"KIS overseas orderable USD is not numeric: {amount!r}"
-        ) from exc
+    return parse_overseas_orderable_usd(result)
 
 
 def place_overseas_order(order: StrategyOrder) -> Tuple[bool, str]:
@@ -102,9 +119,7 @@ def place_overseas_order(order: StrategyOrder) -> Tuple[bool, str]:
             exec_price = 0.01
             exec_type = ORDER_TYPE_US_LIMIT
 
-        stock_info = trading_config.get_stock_info(order.symbol)
-        market = stock_info.get("market", "NASD")
-        ovrs_excg_cd = EXCHANGE_CODE_MAP.get(market, market)
+        ovrs_excg_cd = resolve_overseas_exchange_code(order.symbol)
 
         res, err = _get_order_overseas_stock()(
             cano=trenv.my_acct,

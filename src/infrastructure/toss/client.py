@@ -199,6 +199,58 @@ def get_result(
     return result
 
 
+def parse_toss_float(value: object, field_name: str) -> float:
+    """Parse a Toss numeric string (with optional commas) or raise RuntimeError."""
+    try:
+        return float(str(value).replace(",", ""))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"Toss {field_name} is not numeric: {value!r}") from exc
+
+
+def request_account_result(
+    *,
+    method: str,
+    url: str,
+    account_seq: int,
+    access_token: str,
+    group: str,
+    action_name: str,
+    timeout: float,
+    urlopen: Callable[..., object],
+    body: dict[str, object] | None = None,
+    expect_result: bool = True,
+) -> dict[str, object]:
+    """Issue an account-scoped Toss REST request and optionally return ``result``."""
+    headers = {
+        "Authorization": f"Bearer {access_token}",
+        "X-Tossinvest-Account": str(account_seq),
+    }
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode("utf-8")
+
+    api_request = request.Request(
+        url,
+        data=data,
+        headers=headers,
+        method=method,
+    )
+    payload = request_json(
+        api_request,
+        group=group,
+        action_name=action_name,
+        timeout=timeout,
+        urlopen=urlopen,
+    )
+    if not expect_result:
+        return {}
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise RuntimeError(f"Toss {action_name} response does not contain result object.")
+    return result
+
+
 def post_json_result(
     *,
     url: str,
@@ -211,27 +263,17 @@ def post_json_result(
     urlopen: Callable[..., object],
 ) -> dict[str, object]:
     """Issue an account-scoped Toss JSON POST request and return ``result``."""
-    api_request = request.Request(
-        url,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "X-Tossinvest-Account": str(account_seq),
-            "Content-Type": "application/json",
-        },
+    return request_account_result(
         method="POST",
-    )
-    payload = request_json(
-        api_request,
+        url=url,
+        account_seq=account_seq,
+        access_token=access_token,
+        body=body,
         group=group,
         action_name=action_name,
         timeout=timeout,
         urlopen=urlopen,
     )
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        raise RuntimeError(f"Toss {action_name} response does not contain result object.")
-    return result
 
 
 def _raise_invalid_success_response(
