@@ -34,3 +34,5 @@ def test_quotes_panel_updates_rows_in_place_without_innerhtml_teardown():
     assert "row.lastEl.textContent = last;" in source
     assert "applyRangeCell(row, range, parsePrevClose(last, diff));" in source
     assert "elements.quotesPanel.innerHTML" not in source
+    assert "let tickerOrder = [];" in source
+    assert "DIREXION SEMICONDUCTOR DAILY 3X" not in source

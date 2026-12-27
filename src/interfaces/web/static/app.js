@@ -20,36 +20,10 @@ const maxQuotes = 100;
 const maxOrders = 20;
 let quoteListContainer = null;
 
-// Fixed Ticker Order Configuration
-const tickerOrder = [
-    // Leverage ETFs
-    'SOXL', 'FAS', 'TQQQ', 'QLD',
-    // ETFs
-    'QQQM', 'VOO', 'SCHD', 'TLT', 'TLTW',
-    // Individual Stocks
-    'GOOGL', 'TSM', 'NVDA', 'AVGO', 'QCOM', 'AAPL',
-    // Volatility ETF
-    'VIXY'
-]; // Tickers will layout in this order. Others will follow alphabetically
-
-const tickerNames = {
-    'SOXL': 'DIREXION SEMICONDUCTOR DAILY 3X',
-    'FAS': 'DIREXION FINANCIAL DAILY 3X',
-    'TQQQ': 'PROSHARES QQQ 3X',
-    'QLD': 'PROSHARES QQQ 2X',
-    'QQQM': 'Invesco NASDAQ 100 ETF',
-    'VOO': 'SPDR S&P 500 ETF Trust',
-    'SCHD': 'SCHWAB US DIVIDEND EQUITY',
-    'TLT': 'iShares 20+ Year Treasury Bond ETF',
-    'TLTW': 'iShares 20+ Year Treasury Bond BuyWrite Strategy ETF',
-    'GOOGL': 'Google LLC',
-    'TSM': 'Taiwan Semi Manufacturing',
-    'NVDA': 'NVIDIA Corporation',
-    'AVGO': 'Broadcom Inc.',
-    'QCOM': 'QUALCOMM, Inc.',
-    'AAPL': 'Apple Inc.',
-    'VIXY': 'PROSHARES VIX SHORT TERM FUTURES'
-};
+// Quote board order and display names are loaded dynamically from /api/quotes
+// (backed by stock_configuration.json "quote_board").
+let tickerOrder = [];
+const tickerNames = {};
 
 // Cancel modal state
 let pendingCancelOrderId = null;
@@ -296,14 +270,18 @@ async function fetchQuotesState() {
         const payload = await response.json();
 
         if (Array.isArray(payload.tickers)) {
+            tickerOrder = payload.tickers
+                .map(item => item?.ticker?.trim())
+                .filter(Boolean);
             payload.tickers.forEach(item => {
                 const ticker = item?.ticker?.trim();
                 if (!ticker) return;
-                if (item.name && !tickerNames[ticker]) {
+                if (item.name) {
                     tickerNames[ticker] = item.name;
                 }
-                ensureQuoteRow(ticker, tickerNames[ticker] || item.name || ticker);
+                ensureQuoteRow(ticker, tickerNames[ticker] || ticker);
             });
+            syncQuoteRowOrder();
             updateQuotesCount();
         }
 
@@ -371,20 +349,14 @@ function initQuotesPanel() {
 
     const header = document.createElement('div');
     header.className = 'quote-header';
-    const rangeHeader = document.createElement('span');
-    rangeHeader.className = 'quote-col-range';
-    rangeHeader.append(
-        createTextSpan('Low', 'quote-range-low'),
-        createTextSpan('', 'quote-range-sep'),
-        createTextSpan('High', 'quote-range-high'),
-    );
     header.append(
         createTextSpan('Time', 'quote-col-time'),
         createTextSpan('Name', 'quote-col-name'),
         createTextSpan('Ticker', 'quote-col-ticker'),
         createTextSpan('Price(Vol)', 'quote-col-last'),
+        createTextSpan('Low(%)', 'quote-col-low'),
         createTextSpan('Change(%)', 'quote-col-diff'),
-        rangeHeader,
+        createTextSpan('High(%)', 'quote-col-high'),
         createTextSpan('My PnL', 'quote-col-pnl'),
     );
 
@@ -408,10 +380,9 @@ function resetQuotesPanel() {
         row.diffEl.textContent = '---';
         row.diffEl.className = 'quote-col-diff quote-dim';
         row.lowEl.textContent = '---';
-        row.lowEl.className = 'quote-range-low quote-dim';
-        row.rangeSepEl.textContent = '';
-        row.highEl.textContent = '';
-        row.highEl.className = 'quote-range-high';
+        row.lowEl.className = 'quote-col-low quote-dim';
+        row.highEl.textContent = '---';
+        row.highEl.className = 'quote-col-high quote-dim';
         row.pnlEl.textContent = '-';
         row.pnlEl.className = 'quote-col-pnl quote-dim';
     });
@@ -421,6 +392,27 @@ function updateQuotesCount() {
     if (elements.quotesCount) {
         elements.quotesCount.textContent = quoteRows.size;
     }
+}
+
+function syncQuoteRowOrder() {
+    if (!quoteListContainer || tickerOrder.length === 0) return;
+    const expected = [
+        ...tickerOrder.filter(t => quoteRows.has(t)),
+        ...Array.from(quoteRows.keys())
+            .filter(t => !tickerOrder.includes(t))
+            .sort(),
+    ];
+    const current = Array.from(quoteListContainer.children).map(
+        el => el.dataset.quoteTicker || ''
+    );
+    const alreadyOrdered =
+        expected.length === current.length &&
+        expected.every((ticker, idx) => current[idx] === ticker);
+    if (alreadyOrdered) return;
+    expected.forEach(ticker => {
+        const row = quoteRows.get(ticker);
+        if (row) quoteListContainer.appendChild(row.entry);
+    });
 }
 
 function ensureQuoteRow(ticker, name) {
@@ -452,15 +444,11 @@ function ensureQuoteRow(ticker, name) {
 
     const lastEl = createTextSpan('---', 'quote-col-last quote-dim');
     const diffEl = createTextSpan('---', 'quote-col-diff quote-dim');
-    const rangeEl = document.createElement('span');
-    rangeEl.className = 'quote-col-range';
-    const lowEl = createTextSpan('---', 'quote-range-low quote-dim');
-    const rangeSepEl = createTextSpan('', 'quote-range-sep quote-dim');
-    const highEl = createTextSpan('', 'quote-range-high');
-    rangeEl.append(lowEl, rangeSepEl, highEl);
+    const lowEl = createTextSpan('---', 'quote-col-low quote-dim');
+    const highEl = createTextSpan('---', 'quote-col-high quote-dim');
     const pnlEl = createTextSpan('-', 'quote-col-pnl quote-dim');
 
-    entry.append(timeEl, nameEl, tickerEl, lastEl, diffEl, rangeEl, pnlEl);
+    entry.append(timeEl, nameEl, tickerEl, lastEl, lowEl, diffEl, highEl, pnlEl);
 
     const fixedIdx = tickerOrder.indexOf(ticker);
     if (fixedIdx !== -1) {
@@ -499,9 +487,7 @@ function ensureQuoteRow(ticker, name) {
         tickerEl,
         lastEl,
         diffEl,
-        rangeEl,
         lowEl,
-        rangeSepEl,
         highEl,
         pnlEl,
     };
@@ -526,39 +512,47 @@ function parsePrevClose(lastText, diffText) {
     return prevClose > 0 ? prevClose : null;
 }
 
+function formatRangeWithRate(priceText, priceNum, prevClose) {
+    if (priceNum === null || prevClose === null || prevClose <= 0) {
+        return priceText;
+    }
+    const rate = ((priceNum - prevClose) / prevClose) * 100;
+    const sign = rate > 0 ? '+' : rate < 0 ? '-' : '';
+    return `${priceText}(${sign}${Math.abs(rate).toFixed(1)}%)`;
+}
+
 function applyRangeCell(row, rangeText, prevClose) {
     const tildeIndex = rangeText.indexOf('~');
     if (tildeIndex === -1) {
         row.lowEl.textContent = rangeText || '---';
-        row.lowEl.className = 'quote-range-low quote-dim';
-        row.rangeSepEl.textContent = '';
-        row.highEl.textContent = '';
-        row.highEl.className = 'quote-range-high';
+        row.lowEl.className = 'quote-col-low quote-dim';
+        row.highEl.textContent = '---';
+        row.highEl.className = 'quote-col-high quote-dim';
         return;
     }
 
     const lowText = rangeText.slice(0, tildeIndex).trim();
     const highText = rangeText.slice(tildeIndex + 1).trim();
-    row.lowEl.textContent = lowText;
-    row.rangeSepEl.textContent = '';
-    row.highEl.textContent = highText;
+    const lowNum = parseLeadingNumber(lowText);
+    const highNum = parseLeadingNumber(highText);
+
+    row.lowEl.textContent = formatRangeWithRate(lowText, lowNum, prevClose);
+    row.highEl.textContent = formatRangeWithRate(highText, highNum, prevClose);
 
     if (prevClose === null) {
-        row.lowEl.className = 'quote-range-low';
-        row.highEl.className = 'quote-range-high';
+        row.lowEl.className = 'quote-col-low';
+        row.highEl.className = 'quote-col-high';
         return;
     }
 
-    const lowNum = parseLeadingNumber(lowText);
-    const highNum = parseLeadingNumber(highText);
     row.lowEl.className =
         lowNum === null
-            ? 'quote-range-low'
-            : `quote-range-low ${lowNum > prevClose + 1e-9 ? 'value-up' : 'value-down'}`;
+            ? 'quote-col-low'
+            : `quote-col-low ${lowNum > prevClose + 1e-9 ? 'value-up' : 'value-down'}`;
     row.highEl.className =
         highNum === null
-            ? 'quote-range-high'
-            : `quote-range-high ${highNum > prevClose + 1e-9 ? 'value-up' : 'value-down'}`;
+            ? 'quote-col-high'
+            : `quote-col-high ${highNum > prevClose + 1e-9 ? 'value-up' : 'value-down'}`;
 }
 
 function applySignedColorClass(element, baseClass, value) {

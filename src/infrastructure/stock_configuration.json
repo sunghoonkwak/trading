@@ -1,88 +1,93 @@
 {
+    "quote_board": [
+        "SOXL",
+        "FAS",
+        "TQQQ",
+        "QLD",
+        "QQQM",
+        "VOO",
+        "SCHD",
+        "TLT",
+        "TLTW",
+        "GOOGL",
+        "TSM",
+        "NVDA",
+        "AVGO",
+        "QCOM",
+        "AAPL",
+        "BLK",
+        "VIXY"
+    ],
     "KR": [
         {
             "ticker": "005930",
             "name": "삼성전자",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "000660",
             "name": "SK하이닉스",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "016360",
             "name": "삼성증권",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "030200",
             "name": "KT",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "017670",
             "name": "SK텔레콤",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "086790",
             "name": "하나금융지주",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "005385",
             "name": "현대차우",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "088980",
             "name": "맥쿼리인프라",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "105560",
             "name": "KB금융",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "138040",
             "name": "메리츠금융지주",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "379800",
             "name": "KODEX 미국S&P500",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "379810",
             "name": "KODEX 미국나스닥100",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "453850",
             "name": "ACE 미국30년국채액티브(H)",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         },
         {
             "ticker": "490490",
             "name": "SOL 미국배당미국채혼합50",
-            "market": "KOSPI",
-            "disabled": true
+            "market": "KOSPI"
         }
     ],
     "US": [
@@ -90,151 +95,128 @@
             "ticker": "QQQM",
             "name": "Invesco NASDAQ 100 ETF",
             "market": "NAS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "QQQ",
             "name": "Invesco QQQ Trust",
-            "market": "NAS",
-            "disabled": true
+            "market": "NAS"
         },
         {
             "ticker": "SOXL",
             "name": "DIREXION SEMICONDUCTOR DAILY 3X",
             "market": "AMS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "FAS",
             "name": "DIREXION FINANCIAL DAILY 3X",
             "market": "AMS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "VOO",
             "name": "SPDR S&P 500 ETF Trust",
-            "market": "AMS",
-            "disabled": false
+            "market": "AMS"
         },
         {
             "ticker": "QLD",
             "name": "PROSHARES QQQ 2X",
             "market": "AMS",
-            "disabled": false,
             "telegram_button": false
         },
         {
             "ticker": "TQQQ",
             "name": "PROSHARES QQQ 3X",
             "market": "NAS",
-            "disabled": false,
             "telegram_button": false
         },
         {
             "ticker": "SPYM",
             "name": "SPDR S&P 500 ETF Trust",
-            "market": "AMS",
-            "disabled": true
+            "market": "AMS"
         },
         {
             "ticker": "SCHD",
             "name": "SCHWAB US DIVIDEND EQUITY",
             "market": "AMS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "NVDA",
             "name": "NVIDIA Corporation",
             "market": "NAS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "AVGO",
             "name": "Broadcom Inc.",
             "market": "NAS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "GOOGL",
             "name": "Google LLC",
             "market": "NAS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "QCOM",
             "name": "QUALCOMM, Inc.",
             "market": "NAS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "TSM",
             "name": "Taiwan Semiconductor Manufacturing Company Limited",
             "market": "NYS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "BLK",
             "name": "BlackRock, Inc.",
-            "market": "NYS",
-            "disabled": true
+            "market": "NYS"
         },
         {
             "ticker": "AAPL",
             "name": "Apple Inc.",
-            "market": "NAS",
-            "disabled": false
+            "market": "NAS"
         },
         {
             "ticker": "O",
             "name": "Realty Income Corporation",
-            "market": "NYS",
-            "disabled": true
+            "market": "NYS"
         },
         {
             "ticker": "CPNG",
             "name": "Coupang, Inc.",
-            "market": "NYS",
-            "disabled": true
+            "market": "NYS"
         },
         {
             "ticker": "TLT",
             "name": "iShares 20+ Year Treasury Bond ETF",
-            "market": "NAS",
-            "disabled": false
+            "market": "NAS"
         },
         {
             "ticker": "TLTW",
             "name": "ISHARES 20+Y TREASURY BOND BUYWRITE STRATEGY",
             "market": "AMS",
-            "disabled": false,
             "telegram_button": true
         },
         {
             "ticker": "VIXY",
             "name": "PROSHARES VIX SHORT TERM FUTURES",
-            "market": "AMS",
-            "disabled": false
+            "market": "AMS"
         },
         {
             "ticker": "USD cash",
             "name": "USD cash",
-            "market": "CASH",
-            "disabled": true
+            "market": "CASH"
         },
         {
             "ticker": "KRW cash",
             "name": "KRW cash",
-            "market": "CASH",
-            "disabled": true
+            "market": "CASH"
         }
     ]
 }

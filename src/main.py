@@ -324,12 +324,11 @@ class TradingSystem:
     def _get_quotes_state(self) -> dict[str, object]:
         tickers = [
             {
-                "ticker": str(stock["ticker"]).strip(),
-                "name": str(stock.get("name") or stock["ticker"]).strip(),
-                "market": str(stock.get("market", "")).strip(),
+                "ticker": stock["ticker"],
+                "name": stock["name"],
+                "market": stock["market"],
             }
-            for market in ("US", "KR")
-            for stock in trading_config.get_enabled_stocks(market)
+            for stock in trading_config.get_quote_board_stocks()
         ]
         snapshots = (
             self._toss_quote_tracker.get_snapshots()

@@ -299,11 +299,13 @@ body {
 
 .quote-entry {
     border-left-color: var(--accent-info);
+    gap: 10px;
 }
 
 .quote-header {
     display: flex;
     align-items: center;
+    gap: 10px;
     padding: 2px var(--space-sm);
     margin-bottom: 3px;
     border-left: 3px solid transparent;
@@ -318,73 +320,46 @@ body {
 }
 
 .quote-col-time {
-    width: 68px;
+    width: 64px;
     flex-shrink: 0;
-    margin-right: 8px;
 }
 
 .quote-col-name {
-    width: 210px;
-    flex-shrink: 0;
+    flex: 1 1 160px;
+    min-width: 120px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
 .quote-col-ticker {
-    width: 62px;
+    width: 56px;
     flex-shrink: 0;
 }
 
 .quote-col-last {
-    width: 130px;
+    width: 126px;
     flex-shrink: 0;
     text-align: right;
-    padding-right: 10px;
 }
 
 .quote-col-diff {
-    width: 145px;
+    width: 138px;
     flex-shrink: 0;
     text-align: right;
-    padding-right: 10px;
 }
 
-.quote-col-range {
-    width: 178px;
+.quote-col-low,
+.quote-col-high {
+    width: 126px;
     flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    padding-right: 12px;
-    color: var(--text-secondary);
-}
-
-.quote-header .quote-col-range {
-    justify-content: flex-end;
-    padding-right: 12px;
-}
-
-.quote-range-low,
-.quote-range-high {
-    width: 74px;
     text-align: right;
-    display: inline-block;
-    flex-shrink: 0;
-}
-
-.quote-range-sep {
-    width: 18px;
-    text-align: center;
-    display: inline-block;
-    flex-shrink: 0;
 }
 
 .quote-col-pnl {
-    width: 64px;
+    width: 66px;
     flex-shrink: 0;
     text-align: right;
-    margin-left: auto;
 }
 
 .quote-dim {

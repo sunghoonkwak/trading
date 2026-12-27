@@ -4,8 +4,9 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
+from domain.portfolio.symbols import is_krx_symbol
 from infrastructure.runtime_settings import ENV_FALSE_VALUES, ENV_TRUE_VALUES
 
 STOCK_CONFIGURATION_PATH = Path(__file__).resolve().parent / "stock_configuration.json"
@@ -61,11 +62,58 @@ def is_kis_market_ws_enabled() -> bool:
     return not is_toss_websocket_enabled()
 
 
-def get_enabled_stocks(market: str) -> list[dict[str, Any]]:
+def _find_stock_entry(ticker: str) -> tuple[Optional[str], dict[str, Any]]:
+    clean_ticker = strip_market_prefix(ticker).strip()
+    for market in ("KR", "US"):
+        for stock in CONFIG.get(market, []):
+            if str(stock.get("ticker", "")).strip() == clean_ticker:
+                return market, stock
+    return None, {}
+
+
+def get_quote_board_stocks() -> list[dict[str, Any]]:
+    """Return ordered quote-board entries resolved from ``quote_board`` (or legacy flags)."""
+    raw_board = CONFIG.get("quote_board")
+    if isinstance(raw_board, list):
+        resolved: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_ticker in raw_board:
+            ticker = str(raw_ticker).strip()
+            if not ticker or ticker in seen:
+                continue
+            seen.add(ticker)
+            market_group, stock = _find_stock_entry(ticker)
+            inferred_group = market_group or ("KR" if is_krx_symbol(ticker) else "US")
+            resolved.append(
+                {
+                    "ticker": ticker,
+                    "name": str(stock.get("name") or ticker).strip(),
+                    "market": str(stock.get("market", "")).strip(),
+                    "market_group": inferred_group,
+                }
+            )
+        return resolved
+
+    # Legacy fallback when ``quote_board`` is absent (e.g., minimal test fixtures).
     return [
-        stock
+        {
+            "ticker": str(stock["ticker"]).strip(),
+            "name": str(stock.get("name") or stock["ticker"]).strip(),
+            "market": str(stock.get("market", "")).strip(),
+            "market_group": market,
+        }
+        for market in ("US", "KR")
         for stock in CONFIG.get(market, [])
         if not stock.get("disabled") and stock.get("ticker")
+    ]
+
+
+def get_enabled_stocks(market: str) -> list[dict[str, Any]]:
+    target_market = market.strip().upper()
+    return [
+        entry
+        for entry in get_quote_board_stocks()
+        if entry["market_group"] == target_market
     ]
 
 
