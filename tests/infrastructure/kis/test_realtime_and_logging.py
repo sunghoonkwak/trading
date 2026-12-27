@@ -271,7 +271,7 @@ def test_mask_record_for_log_preserves_positions_and_masks_sensitive_fields():
 
     masked = mask_record_for_log(record, columns)
 
-    assert masked == ["********", "********", "********", "ticker", "10"]
+    assert masked == ["***", "***", "***", "ticker", "10"]
 
 
 def test_mask_dict_for_log_masks_sensitive_fields():
@@ -281,16 +281,18 @@ def test_mask_dict_for_log_masks_sensitive_fields():
         "ODER_NO": "order",
         "ACNT_NAME": "name",
         "STCK_SHRN_ISCD": "SOXL",
+        "nested": {"orderId": "toss-12345"},
     }
 
     masked = mask_dict_for_log(data)
 
     assert masked == {
-        "CUST_ID": "********",
-        "ACNT_NO": "********",
-        "ODER_NO": "********",
-        "ACNT_NAME": "********",
+        "CUST_ID": "***",
+        "ACNT_NO": "***",
+        "ODER_NO": "***",
+        "ACNT_NAME": "***",
         "STCK_SHRN_ISCD": "SOXL",
+        "nested": {"orderId": "***"},
     }
 
 

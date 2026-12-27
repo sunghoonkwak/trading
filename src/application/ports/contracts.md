@@ -14,4 +14,6 @@ or interface modules.
 - `StrategyOrderExecutor` and `OrderControlService` define order execution and
   explicit order-control operations.
 - `OperationResult` represents a value, redacted error, correlation ID, or
-  ambiguous outcome; `redact_value()` masks account and credential fields.
+  ambiguous outcome; `is_sensitive_key()` and `redact_value()` provide the
+  canonical redaction rules (`***`) shared by KIS and Toss log adapters for
+  credentials, account fields, and order IDs.

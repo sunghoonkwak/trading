@@ -281,3 +281,45 @@ def test_pingpong_logs_kis_prefix(monkeypatch):
     kis_event_handler.on_result(None, "PINGPONG", pd.DataFrame(), {})
 
     assert messages == [("SYS", "INFO", "[KIS] PINGPONG received")]
+
+
+def test_kis_order_logs_mask_raw_order_numbers(monkeypatch, caplog):
+    import logging
+
+    effects = _capture_domestic_order_effects(monkeypatch)
+    domestic_row = _domestic_execution_row()
+    domestic_row["ODER_NO"] = "0009876543"
+    frame = pd.DataFrame([domestic_row])
+
+    with caplog.at_level(logging.INFO):
+        kis_event_handler.on_result(None, "H0STCNI0", frame, {})
+        kis_event_handler.on_result(None, "H0STCNI0", frame, {})
+
+    assert "0009876543" not in caplog.text
+    assert "No:***6543" in caplog.text
+    assert "Skipping duplicate KIS order event: ***6543" in caplog.text
+    # UI removal still receives the raw order number.
+    assert effects["removed"] == ["0009876543"]
+
+    caplog.clear()
+    overseas_row = pd.Series(
+        {
+            "STCK_SHRN_ISCD": "QQQM",
+            "STCK_CNTG_HOUR": "101500",
+            "CNTG_YN": "2",
+            "RCTF_CLS": "00",
+            "RFUS_YN": "N",
+            "ODER_NO": "0001122334",
+            "SELN_BYOV_CLS": "02",
+            "CNTG_QTY": "1",
+            "CNTG_UNPR": "200.00",
+        }
+    )
+    overseas_frame = pd.DataFrame([overseas_row])
+    with caplog.at_level(logging.INFO):
+        kis_event_handler.on_result(None, "H0GSCNI0", overseas_frame, {})
+        kis_event_handler.on_result(None, "H0GSCNI0", overseas_frame, {})
+
+    assert "0001122334" not in caplog.text
+    assert "No:***2334" in caplog.text
+    assert "Skipping duplicate KIS order event: ***2334" in caplog.text

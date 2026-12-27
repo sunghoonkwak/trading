@@ -504,10 +504,11 @@ def execute_manage_action(
     )
     action_name = "CANCEL" if action_type == "2" else "CORRECT"
 
+    masked_order_no = _mask_order_id(order_no)
     logging.info(
         "[OrderAdmin] Requesting %s for order %s (%s)",
         action_name,
-        _mask_order_id(order_no),
+        masked_order_no,
         market,
     )
 
@@ -524,14 +525,14 @@ def execute_manage_action(
             logging.info(
                 "[OrderAdmin] %s success: %s | Msg: %s",
                 action_name,
-                order_no,
+                masked_order_no,
                 msg,
             )
         else:
             logging.warning(
                 "[OrderAdmin] %s failed: %s | Msg: %s",
                 action_name,
-                order_no,
+                masked_order_no,
                 msg,
             )
 
@@ -540,7 +541,7 @@ def execute_manage_action(
         logging.error(
             "[OrderAdmin] %s exception: %s | Error: %s",
             action_name,
-            order_no,
+            masked_order_no,
             e,
         )
         return None, str(e)

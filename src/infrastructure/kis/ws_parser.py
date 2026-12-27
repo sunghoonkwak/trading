@@ -2,6 +2,8 @@
 
 from html import escape
 
+from application.ports.contracts import REDACTION_MASK, is_sensitive_key, redact_value
+
 SENSITIVE_COLUMNS = {
     "CUST_ID",
     "ACNT_NO",
@@ -17,16 +19,17 @@ def mask_record_for_log(record: list[str], columns: list[str]) -> list[str]:
     masked = []
     for idx, value in enumerate(record):
         column = columns[idx] if idx < len(columns) else f"EXTRA_{idx}"
-        masked.append("********" if column in SENSITIVE_COLUMNS else value)
+        masked.append(
+            REDACTION_MASK
+            if column in SENSITIVE_COLUMNS or is_sensitive_key(column)
+            else value
+        )
     return masked
 
 
 def mask_dict_for_log(data: dict) -> dict:
     """Mask sensitive fields in a named WebSocket record dump."""
-    return {
-        key: "********" if key in SENSITIVE_COLUMNS else value
-        for key, value in data.items()
-    }
+    return redact_value(data, mask=REDACTION_MASK)
 
 
 def should_log_normalization(note: str | None, expected_truncation: bool) -> bool:

@@ -9,33 +9,16 @@ from typing import Any, Callable, Mapping, Protocol, cast
 
 import requests
 
+from application.ports.contracts import (
+    REDACTION_MASK,
+    SENSITIVE_KEY_PREFIXES as SENSITIVE_PREFIXES,
+    SENSITIVE_KEYS,
+    redact_value,
+)
+
 KIS_HOST_MARKERS = (
     "koreainvestment.com",
     "openapi.koreainvestment.com",
-)
-
-SENSITIVE_KEYS = {
-    "authorization",
-    "appkey",
-    "appsecret",
-    "secretkey",
-    "approval_key",
-    "personalseckey",
-    "my_hts_id",
-    "tr_key",
-    "cano",
-    "acnt_prdt_cd",
-    "acnt_no",
-    "cust_id",
-    "oder_no",
-    "acnt_name",
-    "account",
-    "accountno",
-    "accountseq",
-}
-
-SENSITIVE_PREFIXES = (
-    "ctx_area_",
 )
 
 
@@ -69,7 +52,12 @@ def wrap_http_request_for_kis_logging(
 
 
 def sanitize_for_log(value: object) -> object:
-    return _sanitize_mapping(value)
+    return redact_value(
+        value,
+        mask=REDACTION_MASK,
+        parse_json_strings=True,
+        max_string_length=1000,
+    )
 
 
 def log_api_request_debug(
@@ -137,38 +125,9 @@ def _log_http_response(method: str, url: str, kwargs: Mapping[str, object], resp
     )
 
 
-def _sanitize_mapping(value: object) -> object:
-    if isinstance(value, Mapping):
-        return {
-            key: _mask_if_sensitive(key, nested)
-            for key, nested in value.items()
-        }
-    if isinstance(value, list):
-        return [_sanitize_mapping(item) for item in value]
-    if isinstance(value, str):
-        return _sanitize_text(value)
-    return value
-
-
 def _sanitize_body(text: object) -> object:
     if not isinstance(text, str):
         return text
     if not text:
         return ""
-    return _sanitize_text(text)
-
-
-def _mask_if_sensitive(key: object, value: object) -> object:
-    if str(key).lower() in SENSITIVE_KEYS:
-        return "***"
-    if str(key).lower().startswith(SENSITIVE_PREFIXES):
-        return "***"
-    return _sanitize_mapping(value)
-
-
-def _sanitize_text(text: str) -> object:
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        return text[:1000]
-    return _sanitize_mapping(payload)
+    return sanitize_for_log(text)

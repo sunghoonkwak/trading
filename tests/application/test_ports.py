@@ -13,11 +13,15 @@ def test_redaction_masks_credentials_and_account_values_recursively():
     payload = {
         "authorization": "Bearer secret-token",
         "account_number": "12345678",
-        "nested": {"app_key": "key", "symbol": "SOXL"},
+        "orderId": "20260701-secret-order",
+        "ctx_area_fk100": "cursor-with-acct",
+        "nested": {"app_key": "key", "ODER_NO": "0001234567", "symbol": "SOXL"},
     }
 
     assert redact_value(payload) == {
         "authorization": "***",
         "account_number": "***",
-        "nested": {"app_key": "***", "symbol": "SOXL"},
+        "orderId": "***",
+        "ctx_area_fk100": "***",
+        "nested": {"app_key": "***", "ODER_NO": "***", "symbol": "SOXL"},
     }

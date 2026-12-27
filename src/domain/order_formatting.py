@@ -58,11 +58,19 @@ def format_order_quantity(value: Any) -> str:
 
 
 def mask_order_id(value: Any) -> str:
-    """Mask long order IDs by preserving the leading and trailing 6 characters."""
-    text = str(value)
-    if len(text) <= 12:
+    """Mask order IDs of any length so raw order numbers are never logged."""
+    if _is_missing(value):
+        return "***"
+    text = str(value).strip()
+    if not text:
+        return "***"
+    if text in _EMPTY_SENTINELS:
         return text
-    return f"{text[:6]}...{text[-6:]}"
+    if len(text) > 12:
+        return f"{text[:6]}...{text[-6:]}"
+    if len(text) > 4:
+        return f"***{text[-4:]}"
+    return "***"
 
 
 def resolve_toss_order_label(order_type: str, time_in_force: str) -> str:

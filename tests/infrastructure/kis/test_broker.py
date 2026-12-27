@@ -707,6 +707,51 @@ def test_order_admin_executes_domestic_cancel_through_kis_endpoint(monkeypatch):
     assert calls["order"]["env_dv"] == "real"
 
 
+def test_order_admin_execute_manage_action_masks_order_id_in_all_logs(
+    monkeypatch, caplog
+):
+    import logging
+
+    from infrastructure import order_admin
+
+    raw_order_no = "0008765432"
+
+    # Success path
+    monkeypatch.setattr(
+        order_admin,
+        "_execute_manage_action",
+        lambda *_args: (pd.DataFrame([{"ok": True}]), "done"),
+    )
+    with caplog.at_level(logging.INFO):
+        order_admin.execute_manage_action("US", "2", {"odno": raw_order_no})
+    assert raw_order_no not in caplog.text
+    assert "***5432" in caplog.text
+
+    # Failure path
+    caplog.clear()
+    monkeypatch.setattr(
+        order_admin,
+        "_execute_manage_action",
+        lambda *_args: (None, "rejected"),
+    )
+    with caplog.at_level(logging.INFO):
+        order_admin.execute_manage_action("US", "2", {"odno": raw_order_no})
+    assert raw_order_no not in caplog.text
+    assert "***5432" in caplog.text
+
+    # Exception path
+    caplog.clear()
+
+    def raise_error(*_args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(order_admin, "_execute_manage_action", raise_error)
+    with caplog.at_level(logging.INFO):
+        order_admin.execute_manage_action("US", "2", {"odno": raw_order_no})
+    assert raw_order_no not in caplog.text
+    assert "***5432" in caplog.text
+
+
 def test_get_orderable_usd_rejects_missing_amount(monkeypatch):
     monkeypatch.setattr(
         kis_broker,

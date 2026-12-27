@@ -29,8 +29,12 @@ def test_format_order_quantity_compacts_whole_and_preserves_fraction():
 
 
 def test_mask_order_id_and_extract_order_id():
-    assert mask_order_id("short-123") == "short-123"
+    assert mask_order_id("1234") == "***"
+    assert mask_order_id("12345678") == "***5678"
+    assert mask_order_id("short-123") == "***-123"
     assert mask_order_id("20260701-abcdef-999999") == "202607...999999"
+    assert mask_order_id("Unknown") == "Unknown"
+    assert mask_order_id(None) == "***"
     assert extract_order_id({"odno": float("nan"), "orderid": "toss-1"}) == "toss-1"
 
 

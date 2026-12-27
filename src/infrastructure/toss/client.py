@@ -7,7 +7,10 @@ import re
 from typing import Any, Callable, ContextManager, Mapping, cast
 from urllib import error, request
 
+from application.ports.contracts import REDACTION_MASK, is_sensitive_key, redact_value
 from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER, TossRateLimitManager
+
+_ORDER_ID_URL_RE = re.compile(r"(/api/v\d+/orders/)([^/?#]+)")
 
 _failure_notifier: Callable[[str], None] | None = None
 _token_refresher: Callable[[str | None], str] | None = None
@@ -401,10 +404,14 @@ def _log_request(api_request, group: str, action_name: str, attempt: int) -> Non
         action_name,
         attempt + 1,
         getattr(api_request, "method", None) or api_request.get_method(),
-        api_request.full_url,
+        _sanitize_url(api_request.full_url),
         _sanitize_headers(dict(api_request.header_items())),
         _sanitize_body(body),
     )
+
+
+def _sanitize_url(url: str) -> str:
+    return _ORDER_ID_URL_RE.sub(rf"\1{REDACTION_MASK}", url)
 
 
 def _log_response(
@@ -427,11 +434,11 @@ def _log_response(
 def _sanitize_headers(headers: Mapping[str, object]) -> dict[str, object]:
     sanitized: dict[str, object] = {}
     for key, value in headers.items():
-        lowered = key.lower()
+        lowered = str(key).lower()
         if lowered == "authorization":
-            sanitized[key] = "Bearer ***"
-        elif lowered == "x-tossinvest-account":
-            sanitized[key] = "***"
+            sanitized[key] = f"Bearer {REDACTION_MASK}"
+        elif is_sensitive_key(key):
+            sanitized[key] = REDACTION_MASK
         else:
             sanitized[key] = value
     return sanitized
@@ -459,26 +466,4 @@ def _sanitize_body(body: object) -> object:
 
 
 def _sanitize_payload(payload: object) -> object:
-    if isinstance(payload, str):
-        return payload
-    if isinstance(payload, dict):
-        return {
-            key: _masked_value(key, value)
-            for key, value in payload.items()
-        }
-    if isinstance(payload, list):
-        return [_sanitize_payload(item) for item in payload]
-    return payload
-
-
-def _masked_value(key: object, value: object) -> object:
-    lowered = str(key).lower()
-    if lowered in {
-        "access_token",
-        "refresh_token",
-        "client_secret",
-        "accountno",
-        "accountseq",
-    }:
-        return "***"
-    return _sanitize_payload(value)
+    return redact_value(payload, mask=REDACTION_MASK)

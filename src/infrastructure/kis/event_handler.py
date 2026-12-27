@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from domain.order_formatting import mask_order_id
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
@@ -369,7 +370,7 @@ def _handle_domestic_order(row) -> bool:
         side_code = "BUY" if row['SELN_BYOV_CLS'] == '02' else "SEL"
 
         msg = (f"{time_s}|{side_code}|{order_val}|{fixed_name}|{code:<6}|"
-               f"Qty:{qty:>6}|Prc:{price:>9}|No:{order_no}{extra_info}")
+               f"Qty:{qty:>6}|Prc:{price:>9}|No:{mask_order_id(order_no)}{extra_info}")
         logging.info(msg)
 
         # Use descriptive side text if available
@@ -485,7 +486,7 @@ def _handle_overseas_order(tr_id: str, row) -> bool:
         fixed_name = get_fixed_width(name, 20)
 
         msg = (f"{time_s}|{side}|{order_val}|{fixed_name}|{code:<8}|"
-               f"Qty:{qty:>6}|Prc:{price:>9}|No:{order_no}")
+               f"Qty:{qty:>6}|Prc:{price:>9}|No:{mask_order_id(order_no)}")
         logging.info(msg)
 
         # Notify via alert area
@@ -530,13 +531,19 @@ def on_result(ws, tr_id, df: pd.DataFrame, dm: dict):
 
         elif tr_id in ["H0STCNI0", "H0STCNI9"]:  # Real + Demo trading
             if _is_duplicate_order_event(tr_id, row):
-                logging.info("Skipping duplicate KIS order event: %s", row.get("ODER_NO"))
+                logging.info(
+                    "Skipping duplicate KIS order event: %s",
+                    mask_order_id(row.get("ODER_NO")),
+                )
                 continue
             _handle_domestic_order(row)
 
         elif tr_id in ["H0GSCNI0", "H0GSCNI9"]:
             if _is_duplicate_order_event(tr_id, row):
-                logging.info("Skipping duplicate KIS order event: %s", row.get("ODER_NO"))
+                logging.info(
+                    "Skipping duplicate KIS order event: %s",
+                    mask_order_id(row.get("ODER_NO")),
+                )
                 continue
             _handle_overseas_order(tr_id, row)
 

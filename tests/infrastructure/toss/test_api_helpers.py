@@ -1301,6 +1301,54 @@ class TossRateLimitTest(unittest.TestCase):
 
         self.assertEqual(request_times, [0.0, 0.0])
 
+    def test_toss_client_masks_order_ids_and_credentials_in_logs(self):
+        import logging
+
+        from infrastructure.toss.client import request_json
+        from infrastructure.toss.rate_limit import TossRateLimitManager
+
+        manager = TossRateLimitManager(sleep_func=lambda _seconds: None)
+        api_req = request.Request(
+            "https://example.test/api/v1/orders/20260701-secret-order-99/cancel",
+            data=json.dumps({"orderId": "20260701-secret-order-99"}).encode("utf-8"),
+            headers={
+                "Authorization": "Bearer secret-access-token",
+                "X-Tossinvest-Account": "7",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+
+        with self.assertLogs(level=logging.INFO) as cm:
+            payload = request_json(
+                api_req,
+                group="ORDER",
+                action_name="cancel order",
+                timeout=10.0,
+                urlopen=lambda *_args, **_kwargs: _response(
+                    {
+                        "result": {
+                            "orderId": "20260701-secret-order-99",
+                            "orgOrderId": "20260701-orig-order-88",
+                            "accountNo": "12345678901",
+                            "symbol": "SOXL",
+                        }
+                    }
+                ),
+                rate_limiter=manager,
+            )
+
+        self.assertEqual(payload["result"]["orderId"], "20260701-secret-order-99")
+        joined_logs = "\n".join(cm.output)
+        self.assertNotIn("20260701-secret-order-99", joined_logs)
+        self.assertNotIn("20260701-orig-order-88", joined_logs)
+        self.assertNotIn("secret-access-token", joined_logs)
+        self.assertNotIn("12345678901", joined_logs)
+        self.assertIn("/api/v1/orders/***/cancel", joined_logs)
+        self.assertIn("'orderId': '***'", joined_logs)
+        self.assertIn("'orgOrderId': '***'", joined_logs)
+        self.assertIn("SOXL", joined_logs)
+
 
 class FakeClock:
     def __init__(self):
