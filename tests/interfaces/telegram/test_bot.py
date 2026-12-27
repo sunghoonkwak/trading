@@ -954,3 +954,204 @@ def test_format_portfolio_summary_scales_us_assets_in_thousands_and_handles_none
 
     assert "Rate: 0.0" in none_rate_text
     assert "🇺🇸 <b>US Assets</b>: $10.0K (100.0%)" in none_rate_text
+
+
+def test_unauthorized_chat_is_blocked_and_authorized_chat_passes():
+    import pytest
+    from telegram.ext import ApplicationHandlerStop
+
+    from interfaces.telegram import system as telegram_system
+
+    class Update:
+        def __init__(self, chat_id):
+            self.effective_chat = SimpleNamespace(id=chat_id) if chat_id is not None else None
+
+    class Context:
+        pass
+
+    asyncio.run(telegram_system.block_unauthorized_chat("12345", Update(12345), Context()))
+    asyncio.run(telegram_system.block_unauthorized_chat(" 12345 ", Update("12345"), Context()))
+
+    for bad_allowed, bad_actual in [
+        ("12345", 99999),
+        ("12345", None),
+        ("", 12345),
+        (None, 12345),
+    ]:
+        with pytest.raises(ApplicationHandlerStop):
+            asyncio.run(
+                telegram_system.block_unauthorized_chat(
+                    bad_allowed, Update(bad_actual), Context()
+                )
+            )
+
+
+def test_runtime_off_blocks_case_insensitive_commands_and_port_callbacks(monkeypatch):
+    import pytest
+    from telegram.ext import ApplicationHandlerStop
+
+    from application.runtime_service import RuntimeCommandResult, RuntimeController
+    from interfaces.telegram import system as telegram_system
+
+    replies = []
+    controller = RuntimeController(
+        start=lambda: RuntimeCommandResult(True, "ON"),
+        stop=lambda: RuntimeCommandResult(True, "OFF"),
+        is_running=lambda: False,
+    )
+
+    async def fake_reply(update, text, **kwargs):
+        replies.append(text)
+
+    monkeypatch.setattr(telegram_system, "wrap_reply", fake_reply)
+    handler = telegram_system.RuntimeCommandHandler(controller)
+
+    class Context:
+        user_data = {}
+
+    for raw_cmd in ("/Portfolio", "/STRATEGY@trading_bot", "/Daily_Report 20260701"):
+        update = SimpleNamespace(effective_message=SimpleNamespace(text=raw_cmd))
+        with pytest.raises(ApplicationHandlerStop):
+            asyncio.run(handler.block_runtime_commands_when_off(update, Context()))
+
+    answered = []
+
+    class PortQuery:
+        data = "port_AAPL"
+
+        async def answer(self):
+            answered.append(True)
+
+    port_update = SimpleNamespace(callback_query=PortQuery(), effective_message=object())
+    with pytest.raises(ApplicationHandlerStop):
+        asyncio.run(handler.block_runtime_callbacks_when_off(port_update, Context()))
+
+    assert answered == [True]
+    assert len(replies) == 4
+    assert all("OFF" in reply for reply in replies)
+
+
+def test_daily_report_validates_date_and_uses_injected_history_dir(monkeypatch, tmp_path):
+    from interfaces.telegram import bot as telegram_bot
+
+    history_dir = tmp_path / "portfolio_history"
+    history_dir.mkdir()
+    (history_dir / "report_20260715.txt").write_text("daily content", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("top-secret", encoding="utf-8")
+
+    replies = []
+
+    async def fake_reply(update, text, **kwargs):
+        replies.append(text)
+
+    monkeypatch.setattr(telegram_bot, "wrap_reply", fake_reply)
+
+    # Path traversal and malformed dates are rejected.
+    for bad_arg in ("../secret", "../../etc/passwd", "20269999", "20260715.txt"):
+        replies.clear()
+        ctx = SimpleNamespace(args=[bad_arg])
+        asyncio.run(
+            telegram_bot.cmd_daily_report(
+                SimpleNamespace(), ctx, history_dir=str(history_dir)
+            )
+        )
+        assert len(replies) == 1
+        assert "Invalid date" in replies[0]
+        assert "top-secret" not in replies[0]
+
+    # Symlink escaping history_dir is rejected.
+    symlink_report = history_dir / "report_20260716.txt"
+    symlink_report.symlink_to(tmp_path / "secret.txt")
+    replies.clear()
+    asyncio.run(
+        telegram_bot.cmd_daily_report(
+            SimpleNamespace(),
+            SimpleNamespace(args=["2026-07-16"]),
+            history_dir=str(history_dir),
+        )
+    )
+    assert replies == ["⚠️ Error reading report."]
+
+    # Valid formatted date reads from DI history_dir.
+    replies.clear()
+    asyncio.run(
+        telegram_bot.cmd_daily_report(
+            SimpleNamespace(),
+            SimpleNamespace(args=["2026-07-15"]),
+            history_dir=str(history_dir),
+        )
+    )
+    assert "Daily Report Archive (20260715)" in replies[0]
+    assert "daily content" in replies[0]
+
+    # Omitted arg loads latest valid report from DI history_dir.
+    replies.clear()
+    asyncio.run(
+        telegram_bot.cmd_daily_report(
+            SimpleNamespace(),
+            SimpleNamespace(args=[]),
+            history_dir=str(history_dir),
+        )
+    )
+    assert "Daily Report Archive (20260715)" in replies[0]
+    assert "daily content" in replies[0]
+
+
+def test_clear_strategy_history_timeout_releases_pending_confirmation(monkeypatch):
+    from application.runtime_service import RuntimeCommandResult, RuntimeController
+    from interfaces.telegram import system as telegram_system
+
+    expired_messages = []
+
+    async def fake_reply(update, text, **kwargs):
+        return SimpleNamespace(message_id=77)
+
+    async def fake_expire(message_id, text="expired"):
+        expired_messages.append(message_id)
+
+    monkeypatch.setattr(telegram_strategy, "wrap_reply", fake_reply)
+    monkeypatch.setattr(telegram_strategy, "expire_conversation_message", fake_expire)
+
+    handler = telegram_strategy.StrategyCommandHandler(_strategy_dependencies())
+    context = SimpleNamespace(args=["20260630"], user_data={})
+
+    state = asyncio.run(handler.cmd_clear_strategy_history(SimpleNamespace(), context))
+    assert state == telegram_strategy.CLEAR_HISTORY_CONFIRM
+    assert context.user_data[telegram_system.PENDING_CONFIRMATION_KEY] == "clear_strategy_history"
+    assert context.user_data["clear_history_msg_id"] == 77
+
+    # Simulate timeout handler firing.
+    end_state = asyncio.run(
+        handler.clear_strategy_history_timeout(SimpleNamespace(), context)
+    )
+    assert end_state == telegram_strategy.ConversationHandler.END
+    assert expired_messages == [77]
+    assert telegram_system.PENDING_CONFIRMATION_KEY not in context.user_data
+
+    # Also verify TTL expiry unblocks /system_off even if timeout callback hasn't fired.
+    telegram_system.mark_runtime_confirmation_pending(
+        context, "clear_strategy_history", timeout_seconds=60.0, now=100.0
+    )
+    assert telegram_system.is_runtime_confirmation_pending(context, now=159.0) is True
+    assert telegram_system.is_runtime_confirmation_pending(context, now=160.0) is False
+    assert telegram_system.PENDING_CONFIRMATION_KEY not in context.user_data
+
+    stop_calls = []
+    replies = []
+    controller = RuntimeController(
+        start=lambda: RuntimeCommandResult(True, "ON"),
+        stop=lambda: stop_calls.append("stop") or RuntimeCommandResult(True, "OFF"),
+        is_running=lambda: True,
+    )
+
+    async def fake_sys_reply(update, text, **kwargs):
+        replies.append(text)
+
+    monkeypatch.setattr(telegram_system, "wrap_reply", fake_sys_reply)
+    sys_handler = telegram_system.RuntimeCommandHandler(controller)
+    telegram_system.mark_runtime_confirmation_pending(
+        context, "clear_strategy_history", timeout_seconds=0.0
+    )
+    asyncio.run(sys_handler.cmd_system_off(SimpleNamespace(), context))
+    assert stop_calls == ["stop"]
+    assert any("OFF" in r for r in replies)

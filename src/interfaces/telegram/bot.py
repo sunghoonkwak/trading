@@ -6,10 +6,15 @@ This module provides Telegram bot functionality for remote access to
 trading commands and notifications.
 """
 import asyncio
+import glob
 import logging
 import os
+import re
 import threading
 import uuid
+from datetime import datetime
+from functools import partial
+from html import escape
 from typing import Callable, Optional, cast
 
 # Telegram imports
@@ -29,7 +34,11 @@ from interfaces.telegram.strategy import (
 )
 
 from .memo import MemoStore, register_memo_handler
-from .system import get_initial_control_guide, register_system_handlers
+from .system import (
+    get_initial_control_guide,
+    register_chat_authorization_handler,
+    register_system_handlers,
+)
 from .utils import set_telegram_bot, wrap_reply, wrap_send
 
 # Module state
@@ -40,24 +49,83 @@ _session_id: str = str(uuid.uuid4())[:8]  # Unique session ID (first 8 chars)
 _init_lock = threading.Lock()
 _is_initialized = False
 
+_DAILY_REPORT_DATE_RE = re.compile(r"^(?:\d{8}|\d{4}-\d{2}-\d{2})$")
+_REPORT_FILENAME_RE = re.compile(r"^report_(\d{8})\.txt$")
 
-async def cmd_daily_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
+
+def parse_daily_report_date(raw_date: str) -> str:
+    """Validate and normalize a /daily_report date argument to YYYYMMDD."""
+    cleaned = str(raw_date or "").strip()
+    if not _DAILY_REPORT_DATE_RE.fullmatch(cleaned):
+        raise ValueError("Use YYYYMMDD or YYYY-MM-DD.")
+    compact = cleaned.replace("-", "")
+    try:
+        datetime.strptime(compact, "%Y%m%d")
+    except ValueError as exc:
+        raise ValueError("Invalid calendar date.") from exc
+    return compact
+
+
+def _resolve_report_path(history_dir: str, target_date: str) -> str:
+    """Resolve report_<YYYYMMDD>.txt strictly inside history_dir."""
+    base_dir = os.path.realpath(history_dir)
+    candidate = os.path.realpath(os.path.join(base_dir, f"report_{target_date}.txt"))
+    if os.path.commonpath([base_dir, candidate]) != base_dir or not candidate.startswith(
+        base_dir + os.sep
+    ):
+        raise ValueError("Report path escapes history directory.")
+    return candidate
+
+
+async def cmd_daily_report(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    history_dir: Optional[str] = None,
+):
     """Command handler for /daily_report [YYYYMMDD]"""
     logging.info("[TG] /daily_report from user")
-    args = context.args
+    if not history_dir:
+        await wrap_reply(
+            update,
+            "⚠️ Report history directory is not configured.",
+            parse_mode="HTML",
+        )
+        return
+
+    args = getattr(context, "args", None) or []
     target_date = ""
 
     if args:
-        target_date = args[0].replace("-", "")
+        raw_arg = str(args[0])
+        try:
+            target_date = parse_daily_report_date(raw_arg)
+        except ValueError as exc:
+            await wrap_reply(
+                update,
+                f"⚠️ Invalid date: <code>{escape(raw_arg)}</code>\n{escape(str(exc))}",
+                parse_mode="HTML",
+            )
+            return
     else:
         try:
-            import glob
-
-            from interfaces.scheduler.portfolio_runner import REPORTS_DIR
-            list_of_files = glob.glob(os.path.join(REPORTS_DIR, "report_*.txt"))
-            if list_of_files:
-                latest_file = max(list_of_files, key=os.path.getctime)
-                target_date = os.path.basename(latest_file).replace("report_", "").replace(".txt", "")
+            base_dir = os.path.realpath(history_dir)
+            candidates = []
+            for path in glob.glob(os.path.join(base_dir, "report_*.txt")):
+                match = _REPORT_FILENAME_RE.fullmatch(os.path.basename(path))
+                if not match or not os.path.isfile(path):
+                    continue
+                try:
+                    valid_date = parse_daily_report_date(match.group(1))
+                    safe_path = _resolve_report_path(history_dir, valid_date)
+                except ValueError:
+                    continue
+                candidates.append((safe_path, valid_date))
+            if candidates:
+                _, target_date = max(
+                    candidates,
+                    key=lambda item: (os.path.getctime(item[0]), item[1]),
+                )
         except Exception as e:
             logging.error(f"[TG] Failed to find latest report: {e}")
 
@@ -66,13 +134,11 @@ async def cmd_daily_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        from interfaces.scheduler.portfolio_runner import REPORTS_DIR
+        report_path = _resolve_report_path(history_dir, target_date)
 
-        report_path = os.path.join(REPORTS_DIR, f"report_{target_date}.txt")
-
-        if not os.path.exists(report_path):
-             await wrap_reply(update, f"⚠️ Report not found for {target_date}", parse_mode='HTML')
-             return
+        if not os.path.isfile(report_path):
+            await wrap_reply(update, f"⚠️ Report not found for {target_date}", parse_mode='HTML')
+            return
 
         with open(report_path, 'r', encoding='utf-8') as f:
             content = f.read()
@@ -81,7 +147,8 @@ async def cmd_daily_report(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await wrap_reply(update, header + content, parse_mode='HTML')
 
     except Exception as e:
-        await wrap_reply(update, f"⚠️ Error reading report: {e}", parse_mode='HTML')
+        logging.error("[TG] Error reading daily report for %s: %s", target_date, e)
+        await wrap_reply(update, "⚠️ Error reading report.", parse_mode='HTML')
 
 
 def initialize_telegram(
@@ -93,6 +160,7 @@ def initialize_telegram(
     runtime_controller: RuntimeController,
     credentials_loader: Callable[[], tuple[Optional[str], Optional[str]]],
     add_alert: Callable[[str, str], None],
+    history_dir: Optional[str] = None,
 ):
     """
     Initialize Telegram bot and start polling in a background thread.
@@ -130,12 +198,18 @@ def initialize_telegram(
 
             # Register Handlers
             set_telegram_bot(_app.bot, chat_id, add_alert)
+            register_chat_authorization_handler(_app, chat_id)
             register_system_handlers(_app, runtime_controller)
             register_portfolio_handlers(_app, portfolio_dependencies)
             register_strategy_handlers(_app, strategy_dependencies)
             register_rebalancing_handlers(_app, strategy_run_service)
             register_memo_handler(_app, memo_store)
-            _app.add_handler(CommandHandler("daily_report", cmd_daily_report))
+            _app.add_handler(
+                CommandHandler(
+                    "daily_report",
+                    partial(cmd_daily_report, history_dir=history_dir),
+                )
+            )
             _app.add_error_handler(error_handler)
 
             # Init & Start

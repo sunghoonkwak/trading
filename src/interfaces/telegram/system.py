@@ -3,7 +3,8 @@
 
 import asyncio
 import logging
-from typing import Any, cast
+import time
+from typing import Any, Optional, cast
 
 from telegram import Update
 from telegram.ext import (
@@ -13,6 +14,7 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -32,23 +34,69 @@ RUNTIME_REQUIRED_COMMANDS = {
     "daily_report",
 }
 RUNTIME_CALLBACK_PREFIXES = (
+    "port_",
     "strategy_",
     "reb_",
     "clear_strategy_history_",
 )
 PENDING_CONFIRMATION_KEY = "runtime_confirmation_pending"
+PENDING_CONFIRMATION_EXPIRES_AT_KEY = "runtime_confirmation_expires_at"
+DEFAULT_CONFIRMATION_TIMEOUT_SECONDS = 60.0
 
 
-def mark_runtime_confirmation_pending(context: ContextTypes.DEFAULT_TYPE, label: str):
+def mark_runtime_confirmation_pending(
+    context: ContextTypes.DEFAULT_TYPE,
+    label: str,
+    *,
+    timeout_seconds: float = DEFAULT_CONFIRMATION_TIMEOUT_SECONDS,
+    now: Optional[float] = None,
+):
     user_data = getattr(context, "user_data", None)
     if user_data is not None:
+        current = time.monotonic() if now is None else now
         user_data[PENDING_CONFIRMATION_KEY] = label
+        user_data[PENDING_CONFIRMATION_EXPIRES_AT_KEY] = current + float(
+            timeout_seconds
+        )
 
 
 def clear_runtime_confirmation_pending(context: ContextTypes.DEFAULT_TYPE):
     user_data = getattr(context, "user_data", None)
     if user_data is not None:
         user_data.pop(PENDING_CONFIRMATION_KEY, None)
+        user_data.pop(PENDING_CONFIRMATION_EXPIRES_AT_KEY, None)
+
+
+def is_runtime_confirmation_pending(
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    now: Optional[float] = None,
+) -> bool:
+    user_data = getattr(context, "user_data", None)
+    if not user_data or not user_data.get(PENDING_CONFIRMATION_KEY):
+        return False
+
+    expires_at = user_data.get(PENDING_CONFIRMATION_EXPIRES_AT_KEY)
+    if expires_at is not None:
+        current = time.monotonic() if now is None else now
+        if current >= expires_at:
+            clear_runtime_confirmation_pending(context)
+            return False
+    return True
+
+
+async def block_unauthorized_chat(
+    allowed_chat_id: Optional[str],
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    """Fail-closed guard rejecting updates outside the configured Telegram chat."""
+    expected = str(allowed_chat_id).strip() if allowed_chat_id is not None else ""
+    chat = getattr(update, "effective_chat", None)
+    actual_id = getattr(chat, "id", None)
+    if not expected or actual_id is None or str(actual_id).strip() != expected:
+        logging.warning("[TG] Rejected update from unauthorized chat")
+        raise ApplicationHandlerStop
 
 
 def get_pending_confirmation_warning() -> str:
@@ -104,7 +152,12 @@ async def block_runtime_commands_when_off(
     if update.effective_message is None or not update.effective_message.text:
         return
 
-    command = update.effective_message.text.split()[0].lstrip("/").split("@")[0]
+    command = (
+        update.effective_message.text.split()[0]
+        .lstrip("/")
+        .split("@")[0]
+        .lower()
+    )
     if command not in RUNTIME_REQUIRED_COMMANDS:
         return
 
@@ -178,8 +231,7 @@ async def cmd_system_off(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     logging.info("[TG] /system_off from user")
-    user_data = cast(dict[Any, Any], context.user_data)
-    if user_data.get(PENDING_CONFIRMATION_KEY):
+    if is_runtime_confirmation_pending(context):
         await wrap_reply(
             update,
             "⚠️ <b>확인 버튼이 아직 활성화되어 있습니다.</b>\n"
@@ -237,6 +289,17 @@ class RuntimeCommandHandler:
 
     async def cmd_system_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await cmd_system_status(self._controller, update, context)
+
+
+def register_chat_authorization_handler(
+    app: Application, allowed_chat_id: Optional[str]
+):
+    """Register a fail-closed chat_id guard ahead of all Telegram handlers."""
+
+    async def _guard(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        await block_unauthorized_chat(allowed_chat_id, update, context)
+
+    app.add_handler(TypeHandler(Update, _guard), group=-2)
 
 
 def register_system_handlers(app: Application, controller: RuntimeController):

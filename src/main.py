@@ -99,6 +99,7 @@ class TradingSystem:
         self._configure_kis_portfolio_source()
         update_telegram_state(thread_status=ThreadStatus.STARTING)
         telegram_kwargs = runtime_wiring.build_telegram_init_kwargs(
+            config_root=CONFIG_ROOT,
             portfolio_service_factory=self._build_portfolio_service,
             strategy_runtime=self._strategy_runtime,
             runtime_controller=RuntimeController(

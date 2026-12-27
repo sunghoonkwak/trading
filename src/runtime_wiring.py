@@ -149,6 +149,7 @@ def build_strategy_execution_runtime(
 
 def build_telegram_init_kwargs(
     *,
+    config_root: str | None = None,
     portfolio_service_factory: Callable[[], Any],
     strategy_runtime: Any,
     runtime_controller: Any,
@@ -210,6 +211,11 @@ def build_telegram_init_kwargs(
         "runtime_controller": runtime_controller,
         "credentials_loader": credentials_loader,
         "add_alert": display_module.add_alert,
+        "history_dir": (
+            os.path.join(config_root, "portfolio_history")
+            if config_root
+            else None
+        ),
     }
 
 

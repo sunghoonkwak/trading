@@ -35,6 +35,8 @@ from .system import (
 from .utils import expire_conversation_message, wrap_edit, wrap_reply
 
 STRATEGY_CONFIRM = 0
+CLEAR_HISTORY_CONFIRM = 0
+CLEAR_HISTORY_TIMEOUT_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -138,7 +140,7 @@ async def _cmd_clear_strategy_history(
             f"{escape(str(e))}",
             parse_mode='HTML',
         )
-        return
+        return ConversationHandler.END
     logging.info("[TG] /clear_strategy_history date=%s", target_date)
 
     keyboard = InlineKeyboardMarkup([
@@ -155,7 +157,7 @@ async def _cmd_clear_strategy_history(
             )
         ],
     ])
-    await wrap_reply(
+    sent_msg = await wrap_reply(
         update,
         f"⚠️ Clear all strategy history for <b>{target_date}</b>?\n"
         "This deletes RAOEO, VA, and rebalancing history for that date so they can run again."
@@ -163,7 +165,15 @@ async def _cmd_clear_strategy_history(
         parse_mode='HTML',
         reply_markup=keyboard,
     )
-    mark_runtime_confirmation_pending(context, "clear_strategy_history")
+    mark_runtime_confirmation_pending(
+        context,
+        "clear_strategy_history",
+        timeout_seconds=CLEAR_HISTORY_TIMEOUT_SECONDS,
+    )
+    user_data = getattr(context, "user_data", None)
+    if user_data is not None and sent_msg:
+        user_data["clear_history_msg_id"] = sent_msg.message_id
+    return CLEAR_HISTORY_CONFIRM
 
 
 async def _handle_clear_strategy_history_callback(
@@ -174,14 +184,17 @@ async def _handle_clear_strategy_history_callback(
     query = cast(CallbackQuery, update.callback_query)
     await query.answer()
     data = cast(str, query.data)
+    user_data = getattr(context, "user_data", None)
 
     if data == "clear_strategy_history_no":
         await wrap_edit(update, "❌ <b>Cancelled.</b>", parse_mode='HTML')
+        if user_data is not None:
+            user_data.pop("clear_history_msg_id", None)
         clear_runtime_confirmation_pending(context)
-        return
+        return ConversationHandler.END
 
     if not data.startswith("clear_strategy_history_yes:"):
-        return
+        return CLEAR_HISTORY_CONFIRM
 
     target_date = data.split(":", 1)[1]
     try:
@@ -199,7 +212,20 @@ async def _handle_clear_strategy_history_callback(
             parse_mode='HTML',
         )
     finally:
+        if user_data is not None:
+            user_data.pop("clear_history_msg_id", None)
         clear_runtime_confirmation_pending(context)
+    return ConversationHandler.END
+
+
+async def _clear_strategy_history_timeout(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    user_data = getattr(context, "user_data", None)
+    msg_id = user_data.pop("clear_history_msg_id", None) if user_data is not None else None
+    await expire_conversation_message(msg_id)
+    clear_runtime_confirmation_pending(context)
+    return ConversationHandler.END
 
 async def _handle_strategy_callback(
     dependencies: StrategyCommandDependencies,
@@ -318,6 +344,11 @@ class StrategyCommandHandler:
     async def strategy_timeout(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await _strategy_timeout(update, context)
 
+    async def clear_strategy_history_timeout(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
+        return await _clear_strategy_history_timeout(update, context)
+
 
 def register_strategy_handlers(
     app: Application, dependencies: StrategyCommandDependencies
@@ -332,9 +363,24 @@ def register_strategy_handlers(
         fallbacks=[],
         conversation_timeout=60
     )
+    clear_history_conv_handler = ConversationHandler(
+        entry_points=[
+            CommandHandler("clear_strategy_history", handler.cmd_clear_strategy_history)
+        ],
+        states={
+            CLEAR_HISTORY_CONFIRM: [
+                CallbackQueryHandler(
+                    handler.handle_clear_strategy_history_callback,
+                    pattern=r'^clear_strategy_history_',
+                )
+            ],
+            ConversationHandler.TIMEOUT: [
+                TypeHandler(Update, handler.clear_strategy_history_timeout)
+            ],
+        },
+        fallbacks=[],
+        conversation_timeout=CLEAR_HISTORY_TIMEOUT_SECONDS,
+        per_message=False,
+    )
     app.add_handler(conv_handler)
-    app.add_handler(CommandHandler("clear_strategy_history", handler.cmd_clear_strategy_history))
-    app.add_handler(CallbackQueryHandler(
-        handler.handle_clear_strategy_history_callback,
-        pattern=r'^clear_strategy_history_',
-    ))
+    app.add_handler(clear_history_conv_handler)
