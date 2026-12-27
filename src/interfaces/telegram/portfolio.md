@@ -19,20 +19,11 @@
 ### `cmd_portfolio`
 포트폴리오 대화를 시작합니다. 인라인 버튼 형태로 종목 리스트를 제공합니다.
 
-### `format_portfolio_summary`
-포트폴리오 요약을 포맷팅합니다. 환율과 **F&G 지수**를 헤더에 표시합니다.
-
-### `format_weight_diffs`
-리밸런싱 정보를 포맷팅합니다.
-- **F&G 지수**를 헤더에 표시
-- 일반 그룹 constituents는 main ticker에 합산되어 그룹명, 대표 티커,
-  현재/목표 평가액과 함께 표시
-- `name`이 `Bonds`인 그룹은 현금성 보유분으로 간주해 현금 현재 비중에
-  합산하고 매수/매도 목록에서는 제외
-
-### `format_placed_orders`
-KIS US/KR 및 Toss 미체결 주문을 티커별로 묶고, 각 티커 안에서
-매도/매수 섹션으로 나눠 표시합니다.
+### 포맷터 위임 (`portfolio_formatter.py`)
+`format_portfolio_summary`, `format_weight_diffs`, `format_ticker_detail`,
+`format_ticker_not_in_portfolio`, `format_placed_orders`는
+`src/interfaces/telegram/portfolio_formatter.py`에서 구현되며 이 모듈은
+명령·콜백·키보드 흐름을 담당합니다.
 
 ### `cmd_gsheet`
 GSheet source 캐시만 갱신하고 성공/경고 요약을 응답합니다. 포트폴리오

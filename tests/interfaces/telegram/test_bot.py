@@ -793,3 +793,41 @@ def test_initialize_telegram_rolls_back_state_when_thread_start_fails(monkeypatc
     assert telegram_bot._is_initialized is False
     assert telegram_bot._bot_token is None
     assert telegram_bot._chat_id is None
+
+
+def test_portfolio_formatter_formats_open_orders_for_kis_and_toss():
+    import pandas as pd
+
+    from interfaces.telegram import portfolio_formatter
+
+    df = pd.DataFrame(
+        [
+            {
+                "_market": "US",
+                "pdno": "SOXL",
+                "sll_buy_dvsn_cd": "02",
+                "sll_buy_dvsn_cd_name": "LOC매수",
+                "ft_ord_unpr3": "25.5",
+                "nccs_qty": "4",
+            },
+            {
+                "_market": "TOSS",
+                "symbol": "TQQQ",
+                "side": "SELL",
+                "orderType": "LIMIT",
+                "timeInForce": "CLS",
+                "price": 80.25,
+                "remainingQuantity": "3.0",
+            },
+        ]
+    )
+
+    text = portfolio_formatter.format_placed_orders(df, num_us=1, num_kr=0, num_toss=1)
+
+    assert "US: 1 / KR: 0 / Toss: 1" in text
+    assert "<b>KIS</b>" in text
+    assert "<b>SOXL</b>" in text
+    assert "LOC  4 @ $25.50" in text
+    assert "<b>Toss</b>" in text
+    assert "<b>TQQQ</b>" in text
+    assert "LOC  3 @ $80.25" in text
