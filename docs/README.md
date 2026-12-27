@@ -38,7 +38,8 @@ created it. Store new documents in the following directories.
 ## Architecture Map
 
 Production dependencies flow from `interfaces` to `application` and domain
-ports. `infrastructure` implements those ports, while `src/main.py` is the
-single composition root. `interfaces/web`, `interfaces/telegram`, and
-`interfaces/scheduler` own transport behavior; strategy execution lives in
-`application`, and KIS/Toss/file adapters remain in `infrastructure`.
+ports. `infrastructure` implements those ports, while `src/main.py` (using
+composition helpers in `src/runtime_wiring.py`) is the single composition root.
+`interfaces/web`, `interfaces/telegram`, and `interfaces/scheduler` own
+transport behavior; strategy execution lives in `application`, and
+KIS/Toss/file adapters remain in `infrastructure`.

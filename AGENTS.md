@@ -2,15 +2,16 @@
 
 ## Project Layout
 
-This is a Python 3.11+ KIS real-time trading system. Runtime entry point:
-`src/main.py`.
+This is a Python 3.11+ KIS/Toss real-time trading system. Composition root:
+`src/main.py` (with wiring helpers in `src/runtime_wiring.py`).
 
 - `src/interfaces/`: web, Telegram, and scheduler transport adapters
-- `src/application/`: portfolio, strategy, order, and runtime use cases
-- `src/domain/`: strategy rules, portfolio transformations, and value types
-- `src/infrastructure/`: KIS, Toss, portfolio, and external-service adapters
-- `src/core/`, `src/state/`, `src/utils/`: retained technical, state, and
-  dependency-free helper modules
+- `src/application/`: portfolio, strategy, order, and runtime use cases, plus
+  ports under `src/application/ports/`
+- `src/domain/`: strategy rules, portfolio transformations, order formatting,
+  and value types
+- `src/infrastructure/`: KIS, Toss, portfolio, config, state, logging, and
+  external-service adapters
 - `templates/`: sample configuration only
 - `scripts/backtest/raoeo/`: backtest tooling
 
@@ -71,7 +72,10 @@ dummy examples only; runtime credentials and account data still belong only in
 
 Use standard Python style: 4-space indentation, `snake_case` functions and
 variables, and `PascalCase` classes. Keep services focused and prefer existing
-helpers in `src/utils`, `src/state`, and `src/core`.
+helpers in `src/domain/` and `src/infrastructure/` (such as
+`infrastructure.config`, `infrastructure.runtime_settings`,
+`infrastructure.system_state`, `infrastructure.text_format`,
+`domain.order_formatting`, and `domain.portfolio.symbols`).
 
 Keep changes surgical and goal-driven. Every changed line should trace directly
 to the requested trading-system behavior, its tests, or matching operational

@@ -5,21 +5,25 @@ The production dependency direction is:
 ```text
 interfaces -> application -> domain / application.ports <- infrastructure
                          ^
-                    src/main.py
+              src/main.py + src/runtime_wiring.py
 ```
 
-`src/main.py` is the production composition root. It wires configuration,
-broker, portfolio, notification, event, and transport collaborators without
-allowing an interface or application module to construct those adapters.
+`src/main.py` is the production composition root, delegating assembly helpers
+to `src/runtime_wiring.py` (which may only be imported by `src/main.py`).
+Together they wire configuration, broker, portfolio, notification, event, and
+transport collaborators without allowing an interface, application, domain, or
+infrastructure module to import `main` or `runtime_wiring` (enforced by
+`tests/architecture/test_boundaries.py`).
 
 ## Package ownership
 
-| Package | Owns |
+| Package / Module | Owns |
 | --- | --- |
+| `src/main.py`, `src/runtime_wiring.py` | Composition root, runtime lifecycle, and dependency wiring. |
 | `interfaces/` | Web, Telegram, and scheduler transport behavior. |
 | `application/` | Portfolio, strategy execution, account selection, order reporting, and ports. |
-| `domain/` | Strategy rules, portfolio transformations, and value types. |
-| `infrastructure/` | KIS, Toss, file, cache, and external-service adapters. |
+| `domain/` | Strategy rules, portfolio transformations, order formatting, symbols, and value types. |
+| `infrastructure/` | KIS, Toss, file, cache, state, logging, and external-service adapters. |
 | `infrastructure/kis/kis_api/` | The isolated KIS vendor distribution. |
 
 `infrastructure.event_pipe` owns Unix-socket event delivery and its bounded
@@ -50,4 +54,6 @@ used.
 Telegram portfolio, memo, rebalancing, and runtime-control handlers are
 registered with factory-owned application collaborators. Scheduler production
 composition uses `SchedulerRunner`, `SchedulerOrderRunner`, and
-`SchedulerPortfolioRunner`; no scheduler module-global collaborator remains.
+`SchedulerPortfolioRunner` with injected dependencies (`portfolio_runner.py`
+retains only a `REPORTS_DIR` default path constant and uses injected
+`SchedulerReportDependencies.history_dir` at runtime).
