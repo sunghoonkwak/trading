@@ -1,4 +1,6 @@
 #홈페이지에서 API서비스 신청시 받은 Appkey, Appsecret 값 설정
+#참고: 런타임에서는 ~/KIS_config/credentials.enc (password.txt로 복호화) 값이
+#my_app, my_sec, my_htsid 항목을 덮어씁니다 (venv/bin/python scripts/generate_credentials.py).
 #실전투자
 my_app: "앱키"
 my_sec: "앱키 시크릿"

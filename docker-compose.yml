@@ -13,14 +13,17 @@ services:
       - TZ=Asia/Seoul
       - KIS_ENABLE_REST_API=true
       - KIS_ENABLE_DOMESTIC=false
+      - TOSS_ENABLE_WS=true
+      - KIS_ENABLE_MARKET_WS=false
+      - TOSS_ENABLE_BUY_WARNING_GUARD=false
       - WEB_ENABLE_ORDER_CANCEL=false
       - WEB_ENABLE_MANUAL_REPORT_TRIGGERS=false
     # env_file:
     #  - .env
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - .:/app  # 코드를 수정하면 바로 반영되도록 연결
-      - ${HOME}/KIS_config:/app/KIS_config  # KIS 설정 파일 (private, git 미포함)
+      - .:/app  # Mount repo so code edits take effect immediately
+      - ${HOME}/KIS_config:/app/KIS_config  # Private runtime config (excluded from git)
 
   test:
     build:
@@ -29,5 +32,6 @@ services:
     user: "1000:1000"
     environment:
       - HOME=/app
+      - TZ=Asia/Seoul
     entrypoint: ["python", "-m", "pytest"]
     command: ["tests"]

@@ -3,9 +3,7 @@ pandas
 pyyaml
 pycryptodome
 websockets
-textual
 python-telegram-bot[job-queue]
-openpyxl
 pandas-market-calendars
 cryptography
 pytz
