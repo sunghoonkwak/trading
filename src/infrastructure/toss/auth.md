@@ -1,15 +1,12 @@
-# Toss Authentication Adapter
+# Toss Authentication Adapter (`src/infrastructure/toss/auth.py`)
 
-`infrastructure.toss.auth`는 OAuth token 발급, 저장, 만료 확인, 재발급
-(`refresh_access_token`)을 담당한다. private config root와 credential loader는
-`configure_auth_configuration()`으로 composition root가 주입한다.
+Owns Toss OAuth2 Client Credentials token issuance, file caching, expiration
+checking, and process-synchronized token refresh (`refresh_access_token()`).
 
-`refresh_access_token()`은 프로세스 전역 락으로 동시 401 재발급 폭주를
-방지하며, 이미 다른 스레드가 새 토큰을 발급해 저장한 경우 그 토큰을 재사용한다.
+Before Toss startup, `src/main.py` injects the private config root and
+credential loader via `configure_auth_configuration()`. Unconfigured calls fail
+closed rather than guessing credential paths.
 
-구성이 없는 adapter는 token 또는 credential 파일을 추측해서 읽지 않고
-fail-closed 한다. `src/main.py`는 Toss startup 전에 이 collaborator를
-조립한다.
-
-Private configuration collaborator는 `src/main.py`가 등록하며, adapter를
-직접 사용하는 모든 consumer는 이를 거쳐야 한다.
+`refresh_access_token()` uses a process-wide lock to prevent concurrent HTTP
+401 refresh storms, reusing a freshly persisted token if another thread already
+refreshed it.

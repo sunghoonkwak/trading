@@ -1,9 +1,11 @@
 # KIS Constants (`src/infrastructure/kis/constants.py`)
 
-KIS API 계약에 묶인 시장, 주문, 거래소 코드를 관리합니다. 주문 구분 코드와
-거래소 코드 매핑은 KIS API 호출에 직접 연결되므로 KIS infrastructure package가
-소유합니다.
+Owns market, order-type, and exchange codes tied to the KIS API contract.
 
-주요 항목은 `ORDER_TYPE_US_LIMIT`, `ORDER_TYPE_US_LOC`,
-`ORDER_TYPE_KR_MARKET`, `EXCHANGE_CODE_MAP`입니다. 애플리케이션과 domain
-전략은 broker-neutral order type만 사용하고, KIS adapter가 이 코드를 사용합니다.
+Key constants include `MARKET_KR`, `MARKET_US`, `ORDER_TYPE_US_LIMIT`,
+`ORDER_TYPE_US_LOC`, `ORDER_TYPE_KR_LIMIT`, `ORDER_TYPE_KR_MARKET`,
+`EXCHANGE_CODE_MAP`, and `US_EXCHANGE_CODES` (normalizing both 3-letter KIS
+codes such as `NAS`/`NYS`/`AMS` and full names such as `NASDAQ`/`NYSE`/`AMEX`).
+
+Application and domain strategies emit broker-neutral order types only; KIS
+infrastructure adapters translate them using these constants.

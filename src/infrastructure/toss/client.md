@@ -8,9 +8,10 @@ redacted request/response logging. Timeouts (including `response.read()`
 `RuntimeError` subclass); other HTTP and transport errors raise a sanitized
 `RuntimeError` and may invoke the injected best-effort notifier.
 
-`get_result()` and `post_json_result()` are the shared REST envelope helpers
-used by `infrastructure.toss.rest.*` modules to build authenticated GET/POST
-requests and validate the `result` payload type.
+`get_result()`, `request_account_result()`, `post_json_result()`, and
+`parse_toss_float()` are the shared REST envelope and numeric-parsing helpers
+used by `infrastructure.toss.rest.*` modules to build authenticated requests
+and validate `result` payloads.
 
 `configure_failure_notifier()` and `configure_token_refresher()` install those
 collaborators from the composition root; this client never imports a Telegram

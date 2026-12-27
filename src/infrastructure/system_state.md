@@ -1,8 +1,11 @@
 # Runtime State Adapter (`src/infrastructure/system_state.py`)
 
-KIS/Toss WebSocket과 Telegram bot의 런타임 상태를 스레드 안전하게 관리하는
-인프라 어댑터입니다. KIS REST가 필요한 포트폴리오 조회는 `is_kis_ready()`로
-가능 여부를 판단합니다.
+Thread-safe infrastructure adapter tracking KIS, Toss, and Telegram thread,
+authentication, and WebSocket states (`ThreadStatus`, `AuthStatus`,
+`WebSocketStatus`).
+
+Portfolio queries that require KIS REST check `is_kis_ready()` before issuing
+requests.
 
 ```python
 from infrastructure.system_state import ThreadStatus, update_kis_state
