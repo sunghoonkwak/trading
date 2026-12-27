@@ -1,5 +1,7 @@
 """Pure portfolio allocation and rebalancing rules."""
 
+DEFAULT_CASH_STRATEGY = {"min": 0.10, "mid": 0.20, "max": 0.30}
+
 
 def _iter_allocation_items(config: dict) -> list:
     return config.get("core", []) + config.get("satellites", [])
@@ -11,6 +13,21 @@ def _item_target_ticker(item: dict) -> str:
 
 def _is_cash_like_bonds_group(item: dict) -> bool:
     return item.get("type") == "group" and item.get("name") == "Bonds"
+
+
+def extract_weight_groups(config: dict) -> dict:
+    """Extract allocation group metadata for weight and rebalancing calculations."""
+    groups = [item for item in _iter_allocation_items(config) if item.get("type") == "group"]
+    group_map = {item["main_ticker"]: item.get("constituents", []) for item in groups}
+    group_names = {item["main_ticker"]: item.get("name", item["main_ticker"]) for item in groups}
+    cash_groups = {item["main_ticker"] for item in groups if _is_cash_like_bonds_group(item)}
+    constituents = {ticker for members in group_map.values() for ticker in members}
+    return {
+        "group_map": group_map,
+        "group_names": group_names,
+        "cash_groups": cash_groups,
+        "constituents": constituents,
+    }
 
 
 def _add_item_target(target_weights: dict, item: dict, target_weight: float) -> None:
@@ -30,18 +47,19 @@ def _add_item_target(target_weights: dict, item: dict, target_weight: float) -> 
     target_weights[ticker] = target_weights.get(ticker, 0.0) + target_weight
 
 
-def get_cash_weight(fear_greed_index: float, cash_strategy: dict) -> float:
+def get_cash_weight(fear_greed_index: float, cash_strategy: dict | None) -> float:
+    strategy = {**DEFAULT_CASH_STRATEGY, **(cash_strategy or {})}
     if fear_greed_index <= 20:
-        return cash_strategy["min"]
+        return strategy["min"]
     if fear_greed_index > 80:
-        return cash_strategy["max"]
-    return cash_strategy["mid"]
+        return strategy["max"]
+    return strategy["mid"]
 
 
 def calculate_target_weights(current_weights: dict, config: dict, fear_greed_index: float = 50.0) -> tuple:
     cash_weight = get_cash_weight(
         fear_greed_index,
-        config.get("cash_strategy", {"min": 0.10, "mid": 0.20, "max": 0.30}),
+        config.get("cash_strategy") or DEFAULT_CASH_STRATEGY,
     )
     leverage_allocation = {"SOXL": 0.05, "TQQQ": 0.05} if fear_greed_index <= 20 else {}
     stock_total = 1.0 - cash_weight - sum(leverage_allocation.values())
@@ -67,15 +85,13 @@ def calculate_target_weights(current_weights: dict, config: dict, fear_greed_ind
 
 def calculate_current_group_weights(current_weights: dict, config: dict) -> dict:
     merged_weights = dict(current_weights)
-    for group in _iter_allocation_items(config):
-        if group.get("type") != "group":
-            continue
-        main_ticker = group["main_ticker"]
+    for main_ticker, constituents in extract_weight_groups(config)["group_map"].items():
         constituent_total = 0.0
-        for constituent in group.get("constituents", []):
+        for constituent in constituents:
             if constituent in merged_weights:
                 constituent_total += merged_weights.pop(constituent)
-        merged_weights[main_ticker] = merged_weights.get(main_ticker, 0.0) + constituent_total
+        if constituent_total or main_ticker in merged_weights:
+            merged_weights[main_ticker] = merged_weights.get(main_ticker, 0.0) + constituent_total
     return merged_weights
 
 

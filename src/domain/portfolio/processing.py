@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """Portfolio transformation helpers."""
 
-from typing import Dict, Tuple
+from collections.abc import Mapping
+from typing import Any, Dict, Tuple
+
+from domain.portfolio.symbols import is_kr_asset
 
 
 class PortfolioProcessor:
@@ -161,3 +164,144 @@ class PortfolioProcessor:
             total_usd += data["current_value_usd"]
 
         return merged, total_usd
+
+    @staticmethod
+    def calculate_equity_totals(
+        data: Mapping[str, Any],
+        *,
+        default_exchange_rate: float = 1500.0,
+    ) -> Tuple[float, float]:
+        """Calculate total portfolio equity in ``(KRW, USD)`` from raw or processed snapshots."""
+        stats = data.get("stats", {})
+        exchange_rate = data.get("metadata", {}).get("exchange_rate")
+        if not exchange_rate:
+            exchange_rate = data.get("exchange_rate", default_exchange_rate)
+
+        if "total_stock_krw" in stats and "total_cash_krw" in stats:
+            total_krw = float(stats.get("total_stock_krw", 0) + stats.get("total_cash_krw", 0))
+        else:
+            total_krw = 0.0
+            merged_data = data.get("merged_data", {})
+            for holding in data.get("holdings", []):
+                ticker = holding.get("ticker")
+                currency = "USD"
+                if ticker in merged_data and merged_data[ticker].get("currency"):
+                    currency = merged_data[ticker]["currency"]
+                else:
+                    asset_info = data.get("asset_info", {}).get(ticker, {})
+                    if is_kr_asset(
+                        ticker=ticker,
+                        currency=holding.get("currency") or asset_info.get("currency"),
+                        market=holding.get("market") or asset_info.get("market"),
+                    ):
+                        currency = "KRW"
+                val = holding.get("qty", 0) * holding.get("cur_price", 0)
+                total_krw += val * exchange_rate if currency == "USD" else val
+
+            for cash in data.get("cash_holdings", []):
+                amount = cash.get("amount", 0)
+                total_krw += amount * exchange_rate if cash.get("currency") == "USD" else amount
+
+        if data.get("total_value_usd"):
+            total_usd = float(data["total_value_usd"])
+        elif "total_stock_usd" in stats and "total_cash_usd" in stats:
+            total_usd = float(stats.get("total_stock_usd", 0) + stats.get("total_cash_usd", 0))
+        elif exchange_rate and exchange_rate > 0:
+            total_usd = total_krw / exchange_rate
+        else:
+            total_usd = 0.0
+
+        return total_krw, total_usd
+
+    @staticmethod
+    def aggregate_ticker_holdings(data: Mapping[str, Any], ticker: str) -> Dict[str, Any]:
+        """Aggregate per-account holdings for one ticker or asset name."""
+        holdings = data.get("holdings", [])
+        target = ticker.upper()
+        matches = [h for h in holdings if str(h.get("ticker", "")).upper() == target]
+        if not matches:
+            matches = [h for h in holdings if str(h.get("name", "")).upper() == target]
+        if not matches:
+            return {"found": False}
+
+        matched_ticker = matches[0].get("ticker", ticker)
+        merged_info = data.get("merged_data", {}).get(matched_ticker, {})
+        asset_info = data.get("asset_info", {}).get(matched_ticker, {})
+
+        total_qty = sum(h.get("qty", 0) for h in matches)
+        total_invest = sum(h.get("avg_price", 0) * h.get("qty", 0) for h in matches)
+        total_stk_eval = sum(h.get("cur_price", 0) * h.get("qty", 0) for h in matches)
+        avg_price = total_invest / total_qty if total_qty > 0 else 0
+        cur_price = next(
+            (h.get("cur_price", 0) for h in matches if h.get("cur_price", 0) > 0),
+            matches[0].get("cur_price", 0),
+        )
+        pnl = total_stk_eval - total_invest
+        pnl_rate = (pnl / total_invest * 100) if total_invest > 0 else 0
+
+        currency = (
+            "KRW"
+            if is_kr_asset(
+                ticker=matched_ticker,
+                currency=(
+                    matches[0].get("currency")
+                    or merged_info.get("currency")
+                    or asset_info.get("currency")
+                ),
+                market=matches[0].get("market") or asset_info.get("market"),
+            )
+            else "USD"
+        )
+
+        acc_map = {acc["id"]: acc["name"] for acc in data.get("accounts", [])}
+        breakdown = []
+        for match in matches:
+            item = dict(match)
+            acc_id = item.get("account_id")
+            item["account_name"] = acc_map.get(acc_id, acc_id)
+            breakdown.append(item)
+
+        return {
+            "found": True,
+            "ticker": matches[0].get("ticker"),
+            "name": matches[0].get("name"),
+            "qty": total_qty,
+            "avg_price": avg_price,
+            "cur_price": cur_price,
+            "total_val": total_stk_eval,
+            "invested": total_invest,
+            "pnl": pnl,
+            "pnl_rate": pnl_rate,
+            "currency": currency,
+            "accounts": breakdown,
+        }
+
+    @staticmethod
+    def calculate_average_prices(portfolio_payload: Mapping[str, Any]) -> Dict[str, float]:
+        """Compute weighted average entry price per symbol from a portfolio payload."""
+        holdings = portfolio_payload.get("holdings")
+        if not isinstance(holdings, list):
+            return {}
+
+        totals: Dict[str, Tuple[float, float]] = {}
+        for item in holdings:
+            if not isinstance(item, Mapping):
+                continue
+            ticker = str(item.get("ticker", "")).strip().upper()
+            if not ticker:
+                continue
+            try:
+                qty = float(str(item.get("qty")).replace(",", ""))
+                avg_price = float(str(item.get("avg_price")).replace(",", ""))
+            except (TypeError, ValueError):
+                continue
+            if qty <= 0 or avg_price <= 0:
+                continue
+            prev_invest, prev_qty = totals.get(ticker, (0.0, 0.0))
+            totals[ticker] = (prev_invest + avg_price * qty, prev_qty + qty)
+
+        return {
+            ticker: invest / qty
+            for ticker, (invest, qty) in totals.items()
+            if qty > 0 and invest > 0
+        }

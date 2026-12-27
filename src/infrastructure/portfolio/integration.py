@@ -5,7 +5,7 @@ import logging
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 from application.portfolio_retrieval_service import PortfolioRetrievalService
-from domain.portfolio.scope import PORTFOLIO_SCOPE_ALL
+from domain.portfolio.scope import PORTFOLIO_SCOPE_ALL, empty_portfolio_source
 from infrastructure.portfolio.kis_source import fetch_kis_portfolio_source
 
 
@@ -16,13 +16,7 @@ class IntegratedPortfolioSource:
         return get_integrated_portfolio(scope=scope)
 
 
-def _empty_source() -> Dict[str, Any]:
-    return {
-        "accounts": {},
-        "holdings": [],
-        "asset_info": {},
-        "cash_holdings": [],
-    }
+_empty_source = empty_portfolio_source
 
 
 def invalidate_gsheet_cache() -> None:

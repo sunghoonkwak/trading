@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import gspread
 from google.oauth2.service_account import Credentials
 
+from domain.portfolio.scope import empty_portfolio_source
+
 _service_account_file: Optional[str] = None
 _portfolio_cache_lock = threading.Lock()
 _portfolio_cache: Optional[Dict[str, Any]] = None
@@ -123,13 +125,7 @@ def parse_worksheet_data(worksheet: Any, currency: str) -> dict[str, Any]:
     }
 
 
-def _empty_source() -> Dict[str, Any]:
-    return {
-        "accounts": {},
-        "holdings": [],
-        "asset_info": {},
-        "cash_holdings": [],
-    }
+_empty_source = empty_portfolio_source
 
 
 def fetch_portfolio() -> Tuple[Dict[str, Any], Optional[str]]:

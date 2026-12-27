@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, TypedDict
 import pandas as pd
 
 from application.ports import SerializedKisOperations
+from domain.portfolio.scope import KIS_ACCOUNT_NAME, empty_portfolio_source
 from infrastructure.kis.kis_api import kis_auth as ka
 from infrastructure.kis.kis_api.domestic_stock.inquire_balance.inquire_balance import (
     inquire_balance,
@@ -78,7 +79,7 @@ def _publish_alert(message: str, level: str) -> None:
 class KisPortfolioSourceAdapter:
     """KIS-only source adapter."""
 
-    KIS_ACCOUNT_NAME = "한국투자증권"
+    KIS_ACCOUNT_NAME = KIS_ACCOUNT_NAME
     KIS_ACCOUNT_KEY = KIS_ACCOUNT_NAME
 
     @staticmethod
@@ -383,13 +384,7 @@ class KisPortfolioSourceAdapter:
         }
 
 
-def _empty_source():
-    return {
-        "accounts": {},
-        "holdings": [],
-        "asset_info": {},
-        "cash_holdings": [],
-    }
+_empty_source = empty_portfolio_source
 
 
 def fetch_kis_portfolio_source():

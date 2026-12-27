@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from application.ports import OrderControlService
-from domain.portfolio.symbols import is_kr_asset
+from domain.portfolio.processing import PortfolioProcessor
 
 
 @dataclass(frozen=True)
@@ -284,79 +284,9 @@ async def get_holdings_data(ticker: str):
         )
 
         if data_result.get('error'):
-             logging.warning(f"[WebServer] Portfolio data error: {data_result['error']}")
-             # Return error immediately if data service fails, or return empty?
-             # For now, let's proceed with empty list so at least 'found: False' is returned properly
-             pass
+            logging.warning(f"[WebServer] Portfolio data error: {data_result['error']}")
 
-        holdings = data_result.get('holdings', [])
-
-        # Filter for the specific ticker (case-insensitive)
-        matches = [h for h in holdings if h.get('ticker', '').upper() == ticker.upper()]
-
-        if not matches:
-            # Try case-insensitive name match as fallback
-            matches = [h for h in holdings if h.get('name', '').upper() == ticker.upper()]
-
-        if not matches:
-            return {"found": False}
-
-        # Calculate aggregates
-        total_qty = sum(h.get('qty', 0) for h in matches)
-        total_stk_eval = sum(h.get('cur_price', 0) * h.get('qty', 0) for h in matches)
-        total_invest = sum(h.get('avg_price', 0) * h.get('qty', 0) for h in matches)
-
-        avg_price = total_invest / total_qty if total_qty > 0 else 0
-        cur_price = matches[0].get('cur_price', 0) # Assume same current price for same ticker
-
-        pnl = total_stk_eval - total_invest
-        pnl_rate = (pnl / total_invest * 100) if total_invest > 0 else 0
-
-        # Determine currency from holding/portfolio metadata first, then symbol shape.
-        matched_ticker = matches[0].get('ticker', ticker)
-        merged_info = data_result.get('merged_data', {}).get(matched_ticker, {})
-        asset_info = data_result.get('asset_info', {}).get(matched_ticker, {})
-        currency = (
-            "KRW"
-            if is_kr_asset(
-                ticker=matched_ticker,
-                currency=(
-                    matches[0].get('currency')
-                    or merged_info.get('currency')
-                    or asset_info.get('currency')
-                ),
-                market=matches[0].get('market') or asset_info.get('market'),
-            )
-            else "USD"
-        )
-
-        # Map account IDs to names
-        accounts_list = data_result.get('accounts', [])
-        acc_map = {acc['id']: acc['name'] for acc in accounts_list}
-
-        # Enrich matches with account names
-        start_breakdown = []
-        for m in matches:
-            # Create a copy to avoid modifying original data if that matters (it stays in scope though)
-            item = m.copy()
-            acc_id = item.get('account_id')
-            item['account_name'] = acc_map.get(acc_id, acc_id) # Fallback to ID if name not found
-            start_breakdown.append(item)
-
-        return {
-            "found": True,
-            "ticker": matches[0].get('ticker'),
-            "name": matches[0].get('name'),
-            "qty": total_qty,
-            "avg_price": avg_price,
-            "cur_price": cur_price,
-            "total_val": total_stk_eval,
-            "invested": total_invest,
-            "pnl": pnl,
-            "pnl_rate": pnl_rate,
-            "currency": currency,
-            "accounts": start_breakdown # Return enriched breakdown
-        }
+        return PortfolioProcessor.aggregate_ticker_holdings(data_result, ticker)
 
     except Exception as e:
         logging.error(f"[WebServer] detailed holdings error: {e}")

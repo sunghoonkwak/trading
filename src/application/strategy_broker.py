@@ -2,14 +2,16 @@
 
 from typing import Any, Callable, Dict, List, Tuple
 
+from domain.portfolio.scope import (
+    BROKER_ACCOUNT_NAMES,
+    PORTFOLIO_SCOPE_KIS,
+    PORTFOLIO_SCOPE_TOSS,
+)
 from domain.strategy.base import StrategyOrder
 
-KIS_BROKER = "kis"
-TOSS_BROKER = "toss"
-_ACCOUNT_NAMES = {
-    KIS_BROKER: "한국투자증권",
-    TOSS_BROKER: "토스",
-}
+KIS_BROKER = PORTFOLIO_SCOPE_KIS
+TOSS_BROKER = PORTFOLIO_SCOPE_TOSS
+_ACCOUNT_NAMES = BROKER_ACCOUNT_NAMES
 
 
 def configured_strategy_broker_names(config: Dict[str, Any]) -> List[str]:

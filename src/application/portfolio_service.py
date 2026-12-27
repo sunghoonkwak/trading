@@ -7,8 +7,8 @@ from typing import Any
 from application.ports import PortfolioSource
 from domain.portfolio.processing import PortfolioProcessor
 from domain.portfolio.scope import (
+    BROKER_ACCOUNT_NAMES,
     PORTFOLIO_SCOPE_ALL,
-    PORTFOLIO_SCOPE_KIS,
     normalize_portfolio_scope,
 )
 
@@ -43,13 +43,23 @@ class PortfolioService:
         self._publish_alert("[Data] Fetching portfolio...", "INFO")
         raw_portfolio = self._portfolio_source.fetch(scope=scope)
         self._save_portfolio(raw_portfolio)
+        effective_raw = (
+            raw_portfolio
+            if scope == PORTFOLIO_SCOPE_ALL
+            else self._filter_raw_for_scope(raw_portfolio, scope)
+        )
         processor = PortfolioProcessor()
-        merged_data, total_usd = processor.merge_holdings(raw_portfolio)
+        merged_data, total_usd = processor.merge_holdings(effective_raw)
+        current_weights = {
+            ticker: data["current_value_usd"] / total_usd
+            for ticker, data in merged_data.items()
+            if total_usd > 0
+        }
         result = {
             "raw": raw_portfolio,
             "merged_data": merged_data,
             "total_value_usd": total_usd,
-            "stats": processor.calculate_stats(raw_portfolio),
+            "stats": processor.calculate_stats(effective_raw),
             "exchange_rate": raw_portfolio.get("metadata", {}).get("exchange_rate"),
             "price_map": {
                 ticker: data["cur_price"]
@@ -57,16 +67,11 @@ class PortfolioService:
                 if data["type"] == "STOCK"
             },
             "accounts": raw_portfolio.get("accounts", []),
-            "holdings": raw_portfolio.get("holdings", []),
+            "holdings": effective_raw.get("holdings", []),
             "metadata": raw_portfolio.get("metadata", {}),
+            "current_weights": current_weights,
         }
         try:
-            current_weights = {
-                ticker: data["current_value_usd"] / total_usd
-                for ticker, data in merged_data.items()
-                if total_usd > 0
-            }
-            result["current_weights"] = current_weights
             result["targets"], _, _ = self._calculate_targets(
                 current_weights, self._load_weights(), self._fear_and_greed()
             )
@@ -77,19 +82,15 @@ class PortfolioService:
         level = "WARN" if any(result["metadata"].get(key) for key in ("gsheet_error", "kis_error")) else "SUCCESS"
         message = "[Data] Portfolio loaded (partial)" if level == "WARN" else "[Data] Portfolio loaded"
         self._publish_alert(message, level)
-        return self.apply_scope_filter(result, scope)
+        return result
 
     @staticmethod
-    def apply_scope_filter(data: dict[str, Any], scope: str) -> dict[str, Any]:
-        scope = normalize_portfolio_scope(scope)
-        if scope == PORTFOLIO_SCOPE_ALL:
-            return data
-        raw = data["raw"]
+    def _filter_raw_for_scope(raw: dict[str, Any], scope: str) -> dict[str, Any]:
         accounts = raw.get("accounts", [])
-        target_name = "한국투자증권" if scope == PORTFOLIO_SCOPE_KIS else "토스"
+        target_name = BROKER_ACCOUNT_NAMES[scope]
         target_ids = {account["id"] for account in accounts if account.get("name") == target_name}
         target_names = {account["name"] for account in accounts if account["id"] in target_ids}
-        filtered_raw = {
+        return {
             "metadata": raw.get("metadata", {}),
             "asset_info": raw.get("asset_info", {}),
             "holdings": [holding for holding in raw.get("holdings", []) if holding.get("account_id") in target_ids],
@@ -98,6 +99,13 @@ class PortfolioService:
                 if cash.get("account_id") in target_ids or cash.get("account_name") in target_names
             ],
         }
+
+    @staticmethod
+    def apply_scope_filter(data: dict[str, Any], scope: str) -> dict[str, Any]:
+        scope = normalize_portfolio_scope(scope)
+        if scope == PORTFOLIO_SCOPE_ALL:
+            return data
+        filtered_raw = PortfolioService._filter_raw_for_scope(data["raw"], scope)
         processor = PortfolioProcessor()
         merged, total = processor.merge_holdings(filtered_raw)
         scoped = dict(data)

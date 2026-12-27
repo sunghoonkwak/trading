@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
+from domain.portfolio.processing import PortfolioProcessor
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.config import ConfigFile, _get_config_path, load_json
@@ -184,29 +185,7 @@ def extract_daily_baseline(
 
 def compute_portfolio_avg_prices(portfolio_payload: Mapping[str, Any]) -> dict[str, float]:
     """Compute weighted average entry price per symbol from ``portfolio.json``."""
-    holdings = portfolio_payload.get("holdings")
-    if not isinstance(holdings, list):
-        return {}
-
-    totals: dict[str, tuple[float, float]] = {}
-    for item in holdings:
-        if not isinstance(item, Mapping):
-            continue
-        ticker = str(item.get("ticker", "")).strip().upper()
-        if not ticker:
-            continue
-        qty = _to_positive_float(item.get("qty"))
-        avg_price = _to_positive_float(item.get("avg_price"))
-        if qty is None or avg_price is None:
-            continue
-        prev_invest, prev_qty = totals.get(ticker, (0.0, 0.0))
-        totals[ticker] = (prev_invest + avg_price * qty, prev_qty + qty)
-
-    return {
-        ticker: invest / qty
-        for ticker, (invest, qty) in totals.items()
-        if qty > 0 and invest > 0
-    }
+    return PortfolioProcessor.calculate_average_prices(portfolio_payload)
 
 
 class _PortfolioAvgPriceCache:

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from application.ports import PortfolioReader
-from domain.portfolio.symbols import is_kr_asset
+from domain.portfolio.processing import PortfolioProcessor
 
 REPORTS_DIR = os.path.join(os.path.expanduser("~"), "KIS_config", "portfolio_history")
 
@@ -93,72 +93,19 @@ def get_comparison_stats(
 
     def get_total_equity(data: dict) -> float:
         """Calculate Total Equity in KRW"""
-        # 1. Prefer pre-calculated KRW stats when present.
-        stats = data.get('stats', {})
-        # Keys may exist with a valid zero value.
-        if 'total_stock_krw' in stats and 'total_cash_krw' in stats:
-            return stats.get('total_stock_krw', 0) + stats.get('total_cash_krw', 0)
-
-        # 2. Otherwise derive KRW equity from holdings and cash.
-        total_krw = 0.0
-        # Prefer metadata exchange rate, then the legacy top-level field.
-        exchange_rate = data.get('metadata', {}).get('exchange_rate')
-        if not exchange_rate:
-            exchange_rate = data.get('exchange_rate', default_exchange_rate)
-
-        merged_data = data.get('merged_data', {})
-
-        for h in data.get('holdings', []):
-             ticker = h.get('ticker')
-
-             # Default to USD unless metadata identifies a KRW asset.
-             currency = 'USD'
-             if ticker in merged_data and merged_data[ticker].get('currency'):
-                 currency = merged_data[ticker]['currency']
-             else:
-                 # Use holding/asset metadata first, then KRX symbol shape.
-                 asset_info = data.get('asset_info', {}).get(ticker, {})
-                 if is_kr_asset(
-                     ticker=ticker,
-                     currency=h.get('currency') or asset_info.get('currency'),
-                     market=h.get('market') or asset_info.get('market'),
-                 ):
-                     currency = 'KRW'
-
-             val = h.get('qty', 0) * h.get('cur_price', 0)
-             if currency == 'USD':
-                 total_krw += val * exchange_rate
-             else:
-                 total_krw += val
-
-        for c in data.get('cash_holdings', []):
-            if c.get('currency') == 'USD':
-                total_krw += c.get('amount', 0) * exchange_rate
-            else:
-                total_krw += c.get('amount', 0)
-
+        total_krw, _ = PortfolioProcessor.calculate_equity_totals(
+            data,
+            default_exchange_rate=default_exchange_rate,
+        )
         return total_krw
 
     def get_total_equity_usd(data: dict) -> float:
         """Calculate Total Equity in USD"""
-        # 1. Prefer processed total_value_usd when present.
-        if data.get('total_value_usd'):
-            return float(data['total_value_usd'])
-
-        # 2. Fall back to pre-calculated USD stats.
-        stats = data.get('stats', {})
-        if 'total_stock_usd' in stats and 'total_cash_usd' in stats:
-            return stats.get('total_stock_usd', 0) + stats.get('total_cash_usd', 0)
-
-        # 3. Derive USD equity from KRW totals as the last resort.
-        total_krw = get_total_equity(data)
-        exchange_rate = data.get('metadata', {}).get('exchange_rate')
-        if not exchange_rate:
-            exchange_rate = data.get('exchange_rate', default_exchange_rate)
-
-        if exchange_rate > 0:
-            return total_krw / exchange_rate
-        return 0.0
+        _, total_usd = PortfolioProcessor.calculate_equity_totals(
+            data,
+            default_exchange_rate=default_exchange_rate,
+        )
+        return total_usd
 
     current_total_krw = get_total_equity(current_data)
     current_total_usd = get_total_equity_usd(current_data)

@@ -334,3 +334,81 @@ def test_weight_diffs_include_group_value_and_main_ticker_trade_qty():
     assert diffs[0]["current_value_usd"] == pytest.approx(4000)
     assert diffs[0]["target_value_usd"] == pytest.approx(6000)
     assert diffs[0]["qty_diff"] == 10
+
+
+def test_weight_diffs_uses_default_cash_strategy_and_exchange_rate_on_fallback():
+    from infrastructure.portfolio import weight_diffs
+
+    portfolio = {
+        "merged_data": {
+            "005930": {
+                "name": "Samsung",
+                "type": "STOCK",
+                "cur_price": 75000,
+                "currency": "KRW",
+                "current_value_usd": 0.0,
+            }
+        },
+        "total_value_usd": 10000,
+        "targets": {"005930": 0.10},
+        "current_weights": {},
+    }
+
+    dependencies = weight_diffs.WeightDiffDependencies(
+        get_portfolio_data=lambda _scope: portfolio,
+        load_weights=lambda: (_ for _ in ()).throw(RuntimeError("missing")),
+        get_cash_weight=get_cash_weight,
+        get_fear_and_greed=lambda: 50,
+        fetch_price=lambda _ticker: 0.0,
+    )
+
+    diffs, _, cash_info = weight_diffs.get_weight_diffs("all", dependencies)
+
+    assert cash_info["target"] == pytest.approx(0.20)
+    assert diffs[0]["qty_diff"] == 20
+
+
+def test_portfolio_processor_equity_and_ticker_aggregation_helpers():
+    from domain.portfolio.processing import PortfolioProcessor
+
+    portfolio = {
+        "metadata": {"exchange_rate": 1400.0},
+        "asset_info": {"AAPL": {"currency": "USD"}},
+        "accounts": [
+            {"id": "acc_01", "name": "한국투자증권"},
+            {"id": "acc_02", "name": "토스"},
+        ],
+        "holdings": [
+            {
+                "account_id": "acc_01",
+                "ticker": "AAPL",
+                "name": "Apple",
+                "qty": 2,
+                "avg_price": 100.0,
+                "cur_price": 0.0,
+            },
+            {
+                "account_id": "acc_02",
+                "ticker": "AAPL",
+                "name": "Apple",
+                "qty": 3,
+                "avg_price": 120.0,
+                "cur_price": 150.0,
+            },
+        ],
+        "cash_holdings": [{"currency": "USD", "amount": 50.0}],
+    }
+
+    total_krw, total_usd = PortfolioProcessor.calculate_equity_totals(portfolio)
+    assert total_usd == pytest.approx(500.0)
+    assert total_krw == pytest.approx(700000.0)
+
+    detail = PortfolioProcessor.aggregate_ticker_holdings(portfolio, "aapl")
+    assert detail["found"] is True
+    assert detail["qty"] == 5
+    assert detail["cur_price"] == 150.0
+    assert detail["avg_price"] == pytest.approx(112.0)
+    assert [a["account_name"] for a in detail["accounts"]] == ["한국투자증권", "토스"]
+
+    avg_prices = PortfolioProcessor.calculate_average_prices(portfolio)
+    assert avg_prices == {"AAPL": pytest.approx(112.0)}

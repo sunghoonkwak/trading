@@ -2,6 +2,13 @@
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Tuple
 
+from domain.portfolio.weights import (
+    DEFAULT_CASH_STRATEGY,
+    calculate_current_group_weights,
+    extract_weight_groups,
+)
+from infrastructure.runtime_settings import DEFAULT_USD_KRW_EXCHANGE_RATE
+
 
 @dataclass(frozen=True)
 class WeightDiffDependencies:
@@ -23,27 +30,30 @@ def get_weight_diffs(
     merged = portfolio.get("merged_data", {})
     total_usd = portfolio.get("total_value_usd", 0.0)
     targets = portfolio.get("targets", {})
-    ex_rate = portfolio.get("exchange_rate", 1.0)
+    ex_rate = portfolio.get("exchange_rate") or DEFAULT_USD_KRW_EXCHANGE_RATE
     try:
-        config = dependencies.load_weights()
-        items = config.get("core", []) + config.get("satellites", [])
-        groups = [item for item in items if item.get("type") == "group"]
-        group_map = {item["main_ticker"]: item.get("constituents", []) for item in groups}
-        group_names = {item["main_ticker"]: item.get("name", item["main_ticker"]) for item in groups}
-        cash_groups = {item["main_ticker"] for item in groups if item.get("name") == "Bonds"}
-        constituents = {ticker for group in group_map.values() for ticker in group}
+        config = dependencies.load_weights() or {}
+        group_info = extract_weight_groups(config)
     except Exception:
-        config, group_map, group_names, cash_groups, constituents = {}, {}, {}, set(), set()
+        config = {}
+        group_info = extract_weight_groups(config)
 
-    current_weights = dict(portfolio.get("current_weights", {}))
-    group_values = {}
-    for main_ticker, members in group_map.items():
-        group_value = merged.get(main_ticker, {}).get("current_value_usd", 0.0)
-        for ticker in members:
-            group_value += merged.get(ticker, {}).get("current_value_usd", 0.0)
-            if ticker in current_weights:
-                current_weights[main_ticker] = current_weights.get(main_ticker, 0.0) + current_weights.pop(ticker)
-        group_values[main_ticker] = group_value
+    group_map = group_info["group_map"]
+    group_names = group_info["group_names"]
+    cash_groups = group_info["cash_groups"]
+    constituents = group_info["constituents"]
+
+    current_weights = calculate_current_group_weights(
+        portfolio.get("current_weights", {}),
+        config,
+    )
+    group_values = {
+        main_ticker: (
+            merged.get(main_ticker, {}).get("current_value_usd", 0.0)
+            + sum(merged.get(ticker, {}).get("current_value_usd", 0.0) for ticker in members)
+        )
+        for main_ticker, members in group_map.items()
+    }
 
     diffs = []
     tickers = (set(current_weights) | set(targets)) - constituents - cash_groups
@@ -77,7 +87,8 @@ def get_weight_diffs(
     current_cash = sum(item["current_value_usd"] for item in merged.values() if item["type"] == "CASH")
     current_cash += sum(group_values.get(ticker, 0.0) for ticker in cash_groups)
     target_cash = dependencies.get_cash_weight(
-        dependencies.get_fear_and_greed(), config.get("cash_strategy", {})
+        dependencies.get_fear_and_greed(),
+        config.get("cash_strategy") or DEFAULT_CASH_STRATEGY,
     )
     return diffs, total_usd, {
         "current": current_cash / total_usd if total_usd > 0 else 0,

@@ -8,12 +8,12 @@ from domain.portfolio.scope import (
     PORTFOLIO_SCOPE_ALL,
     PORTFOLIO_SCOPE_KIS,
     PORTFOLIO_SCOPE_TOSS,
+    empty_portfolio_source,
     normalize_portfolio_scope,
 )
 
 
-def _empty_source() -> dict[str, Any]:
-    return {"accounts": {}, "holdings": [], "asset_info": {}, "cash_holdings": []}
+_empty_source = empty_portfolio_source
 
 
 class PortfolioRetrievalService:

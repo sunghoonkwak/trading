@@ -7,10 +7,11 @@ Uses the unified report structure with StrategyStatus enum.
 """
 from typing import Dict, List
 
+from domain.portfolio.scope import BROKER_ACCOUNT_NAMES
 from domain.strategy.base import StrategyOrder, StrategyStatus
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
 
-_BROKER_ACCOUNT_NAMES = {"kis": "한국투자증권", "toss": "토스"}
+_BROKER_ACCOUNT_NAMES = BROKER_ACCOUNT_NAMES
 
 
 def _format_market_status_line(report: Dict) -> str:

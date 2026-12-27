@@ -3,18 +3,12 @@
 
 from typing import Any, Dict, Optional, Tuple
 
-TOSS_ACCOUNT_NAME = "토스"
+from domain.portfolio.scope import TOSS_ACCOUNT_NAME, empty_portfolio_source
+
 TOSS_ACCOUNT_KEY = TOSS_ACCOUNT_NAME
 TOSS_DEFAULT_ACCOUNT_SEQ = 1
 
-
-def _empty_source() -> Dict[str, Any]:
-    return {
-        "accounts": {},
-        "holdings": [],
-        "asset_info": {},
-        "cash_holdings": [],
-    }
+_empty_source = empty_portfolio_source
 
 
 def _to_float(value: Any, field_name: str) -> float:
