@@ -15,3 +15,6 @@ for broker-specific `StrategyExecutionRuntime` instances.
   the process has been restarted.
 - Manual RAOEO cash funding is routed back to the broker that produced the buy
   requirement. A single confirmation cannot fund multiple brokers at once.
+- `clear_history()` invokes every broker runtime sequentially and aggregates
+  `removed` with `any(...)` alongside per-broker `broker_results`, so both
+  shared and isolated broker history stores behave consistently.

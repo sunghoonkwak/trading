@@ -156,7 +156,16 @@ class MultiBrokerStrategyExecutionRuntime:
 
     def clear_history(self, target_date: str = "") -> Dict[str, Any]:
         with self._lock:
-            return next(iter(self._runtimes.values())).clear_history(target_date)
+            results = {
+                broker: runtime.clear_history(target_date)
+                for broker, runtime in self._runtimes.items()
+            }
+            first = next(iter(results.values()))
+            return {
+                "date": first.get("date", target_date),
+                "removed": any(bool(result.get("removed")) for result in results.values()),
+                "broker_results": results,
+            }
 
     def _broker_reports(self, report: Dict[str, Any]) -> Iterable[tuple[str, Dict]]:
         broker_reports = report.get("broker_reports")

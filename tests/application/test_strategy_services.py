@@ -201,6 +201,40 @@ def test_multi_broker_cash_funding_routes_execute_and_save_to_one_broker():
     assert kis.saved == []
 
 
+def test_multi_broker_clear_history_invokes_every_runtime_and_aggregates_removed():
+    calls = []
+
+    class HistoryRuntime:
+        def __init__(self, broker, removed):
+            self.broker = broker
+            self.removed = removed
+
+        def clear_history(self, target_date=""):
+            calls.append((self.broker, target_date))
+            return {"date": target_date, "removed": self.removed}
+
+    runtime = MultiBrokerStrategyExecutionRuntime(
+        {"toss": HistoryRuntime("toss", False), "kis": HistoryRuntime("kis", True)}
+    )
+
+    result = runtime.clear_history("2026-07-11")
+
+    assert calls == [("toss", "2026-07-11"), ("kis", "2026-07-11")]
+    assert result == {
+        "date": "2026-07-11",
+        "removed": True,
+        "broker_results": {
+            "toss": {"date": "2026-07-11", "removed": False},
+            "kis": {"date": "2026-07-11", "removed": True},
+        },
+    }
+
+    empty_runtime = MultiBrokerStrategyExecutionRuntime(
+        {"toss": HistoryRuntime("toss", False), "kis": HistoryRuntime("kis", False)}
+    )
+    assert empty_runtime.clear_history("2026-07-12")["removed"] is False
+
+
 def test_order_report_service_returns_channel_neutral_execution_result():
     order = StrategyOrder("SOXL", OrderSide.BUY, 1, 10.0)
     service = OrderReportService(execute_order=lambda received: (received is order, "accepted"))
