@@ -75,6 +75,7 @@ def build_portfolio_service(
     return compose_portfolio_service(
         PortfolioServiceDependencies(
             is_kis_ready=is_kis_ready,
+            is_kis_rest_enabled=trading_config.is_kis_rest_api_enabled,
             portfolio_source=portfolio_source,
             save_portfolio=lambda value: save_json(ConfigFile.PORTFOLIO, value),
             load_weights=lambda: load_json(ConfigFile.PORTFOLIO_WEIGHTS),

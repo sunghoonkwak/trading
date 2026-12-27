@@ -9,6 +9,7 @@ from domain.portfolio.processing import PortfolioProcessor
 from domain.portfolio.scope import (
     BROKER_ACCOUNT_NAMES,
     PORTFOLIO_SCOPE_ALL,
+    PORTFOLIO_SCOPE_TOSS,
     normalize_portfolio_scope,
 )
 
@@ -26,8 +27,10 @@ class PortfolioService:
         calculate_targets: Callable[..., tuple[dict[str, float], Any, Any]],
         fear_and_greed: Callable[[], Any],
         publish_alert: Callable[[str, str], None],
+        is_kis_rest_enabled: Callable[[], bool] = lambda: True,
     ) -> None:
         self._is_kis_ready = is_kis_ready
+        self._is_kis_rest_enabled = is_kis_rest_enabled
         self._portfolio_source = portfolio_source
         self._save_portfolio = save_portfolio
         self._load_weights = load_weights
@@ -37,12 +40,17 @@ class PortfolioService:
 
     def get_portfolio_data(self, force_refresh: bool = False, scope: str = "all") -> dict[str, Any]:
         scope = normalize_portfolio_scope(scope)
-        if not self._is_kis_ready():
+        if (
+            scope != PORTFOLIO_SCOPE_TOSS
+            and self._is_kis_rest_enabled()
+            and not self._is_kis_ready()
+        ):
             return {"error": "KIS Thread not ready"}
 
         self._publish_alert("[Data] Fetching portfolio...", "INFO")
         raw_portfolio = self._portfolio_source.fetch(scope=scope)
-        self._save_portfolio(raw_portfolio)
+        if scope == PORTFOLIO_SCOPE_ALL:
+            self._save_portfolio(raw_portfolio)
         effective_raw = (
             raw_portfolio
             if scope == PORTFOLIO_SCOPE_ALL
@@ -79,7 +87,14 @@ class PortfolioService:
             logging.error("Weight calc error: %s", exc)
             result["targets"] = {}
 
-        level = "WARN" if any(result["metadata"].get(key) for key in ("gsheet_error", "kis_error")) else "SUCCESS"
+        level = (
+            "WARN"
+            if any(
+                result["metadata"].get(key)
+                for key in ("gsheet_error", "kis_error", "toss_error")
+            )
+            else "SUCCESS"
+        )
         message = "[Data] Portfolio loaded (partial)" if level == "WARN" else "[Data] Portfolio loaded"
         self._publish_alert(message, level)
         return result

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Portfolio transformation helpers."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Dict, Tuple
 
 from domain.portfolio.symbols import is_kr_asset
@@ -11,20 +11,57 @@ class PortfolioProcessor:
     """Handles merging, statistics, and weight calculations for portfolio data."""
 
     @staticmethod
+    def _resolve_exchange_rate(container: Mapping[str, Any]) -> float:
+        """Parse a positive USD/KRW exchange rate or return 0.0 when unavailable."""
+        raw_rate = container.get("exchange_rate")
+        if raw_rate is None:
+            return 0.0
+        try:
+            rate = float(str(raw_rate).replace(",", ""))
+        except (TypeError, ValueError):
+            return 0.0
+        return rate if rate > 0 else 0.0
+
+    @staticmethod
+    def _holding_price(holding: Mapping[str, Any]) -> float:
+        """Resolve a single holding's price, falling back to avg_price only if cur_price is absent."""
+        raw_price = holding.get("cur_price")
+        if raw_price is None:
+            raw_price = holding.get("avg_price", 0.0)
+        try:
+            return float(raw_price or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    @classmethod
+    def _resolve_ticker_prices(
+        cls, holdings: Iterable[Mapping[str, Any]]
+    ) -> Dict[str, float]:
+        """Resolve a consistent per-ticker current price, preferring positive prices across accounts."""
+        prices: Dict[str, float] = {}
+        for holding in holdings:
+            ticker = str(holding.get("ticker", ""))
+            price = cls._holding_price(holding)
+            if ticker not in prices or (prices[ticker] <= 0 and price > 0):
+                prices[ticker] = price
+        return prices
+
+    @staticmethod
     def calculate_stats(raw_data: Dict) -> Dict:
         """Calculate USD/KRW totals and percentages with full breakdown."""
         metadata = raw_data.get("metadata", {})
-        ex_rate = metadata.get("exchange_rate", 1.0)
+        ex_rate = PortfolioProcessor._resolve_exchange_rate(metadata)
 
         asset_info = raw_data.get("asset_info", {})
         holdings = raw_data.get("holdings", [])
         cash_holdings = raw_data.get("cash_holdings", [])
+        ticker_prices = PortfolioProcessor._resolve_ticker_prices(holdings)
 
         us_stock_usd = 0.0
         kr_stock_krw = 0.0
         for h in holdings:
             ticker = h.get("ticker", "")
-            val = h.get("qty", 0) * h.get("cur_price", h.get("avg_price", 0))
+            val = h.get("qty", 0) * ticker_prices.get(ticker, 0.0)
             if asset_info.get(ticker, {}).get("currency") == "KRW":
                 kr_stock_krw += val
             else:
@@ -41,10 +78,15 @@ class PortfolioProcessor:
             if c.get("currency") == "KRW"
         )
 
+        if (kr_stock_krw > 0 or kr_cash_krw > 0) and ex_rate <= 0:
+            raise ValueError(
+                "Cannot convert KRW portfolio values without a positive exchange rate"
+            )
+
         us_stock_krw = us_stock_usd * ex_rate
         us_cash_krw = us_cash_usd * ex_rate
-        kr_stock_usd = kr_stock_krw / ex_rate if ex_rate > 0 else 0
-        kr_cash_usd = kr_cash_krw / ex_rate if ex_rate > 0 else 0
+        kr_stock_usd = kr_stock_krw / ex_rate if ex_rate > 0 else 0.0
+        kr_cash_usd = kr_cash_krw / ex_rate if ex_rate > 0 else 0.0
 
         total_stock_usd = us_stock_usd + kr_stock_usd
         total_cash_usd = us_cash_usd + kr_cash_usd
@@ -101,13 +143,15 @@ class PortfolioProcessor:
     def merge_holdings(raw_data: Dict) -> Tuple[Dict, float]:
         """Merge holdings by ticker and include cash as pseudo-tickers."""
         metadata = raw_data.get("metadata", {})
-        ex_rate = metadata.get("exchange_rate", 1.0)
+        ex_rate = PortfolioProcessor._resolve_exchange_rate(metadata)
         asset_info = raw_data.get("asset_info", {})
+        holdings = raw_data.get("holdings", [])
+        ticker_prices = PortfolioProcessor._resolve_ticker_prices(holdings)
 
         merged = {}
         total_usd = 0.0
 
-        for h in raw_data.get("holdings", []):
+        for h in holdings:
             ticker = h.get("ticker", "")
             info = asset_info.get(ticker, {})
             currency = info.get("currency", "USD")
@@ -119,7 +163,7 @@ class PortfolioProcessor:
                     "name": h.get("name", ticker),
                     "currency": currency,
                     "type": "STOCK",
-                    "cur_price": h.get("cur_price", 0),
+                    "cur_price": ticker_prices.get(ticker, 0.0),
                 }
 
             merged[ticker]["qty"] += h.get("qty", 0)
@@ -173,9 +217,13 @@ class PortfolioProcessor:
     ) -> Tuple[float, float]:
         """Calculate total portfolio equity in ``(KRW, USD)`` from raw or processed snapshots."""
         stats = data.get("stats", {})
-        exchange_rate = data.get("metadata", {}).get("exchange_rate")
-        if not exchange_rate:
-            exchange_rate = data.get("exchange_rate", default_exchange_rate)
+        exchange_rate = PortfolioProcessor._resolve_exchange_rate(
+            data.get("metadata", {})
+        )
+        if exchange_rate <= 0:
+            exchange_rate = PortfolioProcessor._resolve_exchange_rate(data)
+        if exchange_rate <= 0:
+            exchange_rate = default_exchange_rate
 
         if "total_stock_krw" in stats and "total_cash_krw" in stats:
             total_krw = float(stats.get("total_stock_krw", 0) + stats.get("total_cash_krw", 0))

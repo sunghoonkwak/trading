@@ -412,3 +412,71 @@ def test_portfolio_processor_equity_and_ticker_aggregation_helpers():
 
     avg_prices = PortfolioProcessor.calculate_average_prices(portfolio)
     assert avg_prices == {"AAPL": pytest.approx(112.0)}
+
+
+def test_portfolio_processor_handles_missing_and_none_exchange_rate_consistently():
+    from domain.portfolio.processing import PortfolioProcessor
+
+    usd_only_none_rate = {
+        "metadata": {"exchange_rate": None},
+        "asset_info": {"AAPL": {"currency": "USD"}},
+        "holdings": [
+            {"ticker": "AAPL", "name": "Apple", "qty": 2, "avg_price": 100.0, "cur_price": 150.0}
+        ],
+        "cash_holdings": [{"currency": "USD", "amount": 50.0}],
+    }
+
+    merged, total_usd = PortfolioProcessor.merge_holdings(usd_only_none_rate)
+    stats = PortfolioProcessor.calculate_stats(usd_only_none_rate)
+    assert total_usd == pytest.approx(350.0)
+    assert stats["total_usd"] == pytest.approx(350.0)
+    assert merged["AAPL"]["current_value_krw"] == 0.0
+    assert stats["total_krw"] == 0.0
+
+    # calculate_equity_totals must also survive None in both metadata and top-level
+    krw_fallback, usd_fallback = PortfolioProcessor.calculate_equity_totals(
+        {**usd_only_none_rate, "exchange_rate": None}
+    )
+    assert usd_fallback == pytest.approx(350.0)
+    assert krw_fallback == pytest.approx(350.0 * 1500.0)
+
+    # Both merge_holdings and calculate_stats reject KRW assets without positive rate
+    for bad_metadata in ({}, {"exchange_rate": None}, {"exchange_rate": 0.0}):
+        krw_payload = {
+            "metadata": bad_metadata,
+            "asset_info": {"005930": {"currency": "KRW"}},
+            "holdings": [
+                {"ticker": "005930", "name": "Samsung", "qty": 1, "avg_price": 70000, "cur_price": 70000}
+            ],
+            "cash_holdings": [],
+        }
+        with pytest.raises(ValueError, match="positive exchange rate"):
+            PortfolioProcessor.merge_holdings(krw_payload)
+        with pytest.raises(ValueError, match="positive exchange rate"):
+            PortfolioProcessor.calculate_stats(krw_payload)
+
+
+def test_portfolio_processor_aligns_cur_price_between_merge_and_stats():
+    from domain.portfolio.processing import PortfolioProcessor
+
+    raw = {
+        "metadata": {"exchange_rate": 1400.0},
+        "asset_info": {
+            "AAPL": {"currency": "USD"},
+            "MSFT": {"currency": "USD"},
+        },
+        "holdings": [
+            {"ticker": "AAPL", "name": "Apple", "qty": 2, "avg_price": 100.0, "cur_price": 0.0},
+            {"ticker": "AAPL", "name": "Apple", "qty": 3, "avg_price": 120.0, "cur_price": 150.0},
+            {"ticker": "MSFT", "name": "Microsoft", "qty": 1, "avg_price": 400.0},
+        ],
+        "cash_holdings": [],
+    }
+
+    merged, total_usd = PortfolioProcessor.merge_holdings(raw)
+    stats = PortfolioProcessor.calculate_stats(raw)
+
+    assert merged["AAPL"]["cur_price"] == pytest.approx(150.0)
+    assert merged["MSFT"]["cur_price"] == pytest.approx(400.0)
+    assert total_usd == pytest.approx(5 * 150.0 + 400.0)
+    assert stats["total_usd"] == pytest.approx(total_usd)

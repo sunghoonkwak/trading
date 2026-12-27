@@ -18,6 +18,7 @@ class PortfolioServiceDependencies:
     calculate_targets: Callable[..., tuple[dict[str, float], Any, Any]]
     fear_and_greed: Callable[[], Any]
     publish_alert: Callable[[str, str], None]
+    is_kis_rest_enabled: Callable[[], bool] = lambda: True
 
 
 def build_portfolio_service(
@@ -26,6 +27,7 @@ def build_portfolio_service(
     """Build the portfolio use case from explicitly supplied adapters."""
     return PortfolioService(
         is_kis_ready=dependencies.is_kis_ready,
+        is_kis_rest_enabled=dependencies.is_kis_rest_enabled,
         portfolio_source=dependencies.portfolio_source,
         save_portfolio=dependencies.save_portfolio,
         load_weights=dependencies.load_weights,

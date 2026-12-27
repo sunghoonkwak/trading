@@ -68,6 +68,13 @@ class PortfolioRetrievalService:
             toss, toss_error = self._fetch_toss()
             if not toss_error:
                 gsheet = self._replace_account_source(gsheet, toss, self._toss_account_key)
+            if self._positive_float(exchange_rate) <= 0:
+                toss_rate, exchange_error = self._fetch_toss_exchange_rate()
+                if self._positive_float(toss_rate) > 0:
+                    exchange_rate = toss_rate
+                elif exchange_error and not toss_error:
+                    toss_error = exchange_error
+                    self._publish_alert(f"Toss Exchange Warning: {exchange_error}", "WARN")
             self._fill_missing_prices(gsheet)
 
         return self.merge_sources(
