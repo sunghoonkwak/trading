@@ -11,7 +11,15 @@ import math
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from domain.strategy.base import OrderSide, StrategyOrder
-from domain.strategy.constants import MAX_BUY_PRICE_RATIO, ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
+from domain.strategy.constants import (
+    ALLOWED_RAOEO_BUY_TYPES,
+    DEFAULT_RAOEO_PROFIT,
+    MAX_BUY_PRICE_RATIO,
+    ORDER_TYPE_LIMIT,
+    ORDER_TYPE_LOC,
+    is_rule_disabled,
+    target_order_enabled,
+)
 from domain.strategy.pricing import resolve_current_price
 
 _BUDGETED_BUY_REASONS = {"Buy Normal", "Buy Average"}
@@ -47,14 +55,18 @@ def _validate_phase_config(ticker: str, phases: List[Dict]) -> None:
             raise ValueError(f"[{ticker}] Invalid Phase: 'buy' and 'sell' must be lists in phase '{p.get('name', 'Unknown')}'.")
 
         for r in buy_rules:
+            if is_rule_disabled(r):
+                continue
             ratio = float(r.get("ratio", 1.0))
             b_type = r.get("type", "normal")
             if ratio < 0.0 or ratio > 2.0:
                 raise ValueError(f"[{ticker}] Absurd buy ratio: {ratio} in type '{b_type}'. Allowed: 0.0 ~ 2.0.")
-            if b_type not in ("normal", "average", "filling"):
+            if b_type not in ALLOWED_RAOEO_BUY_TYPES:
                 raise ValueError(f"[{ticker}] Unknown buy type '{b_type}'.")
 
         for r in sell_rules:
+            if is_rule_disabled(r):
+                continue
             ratio = float(r.get("ratio", 0.0))
             profit = float(r.get("profit", 0.0))
             if ratio < 0.0 or ratio > 2.0:
@@ -111,15 +123,8 @@ def _buy_budget_carryover(
     return 0.0
 
 
-def _is_rule_disabled(rule: Dict) -> bool:
-    return str(rule.get("disable", "false")).lower() == "true"
-
-
-def _is_order_enabled(config: Dict, side: str) -> bool:
-    enabled = config.get("enabled", True)
-    if isinstance(enabled, dict):
-        return enabled.get(side, True) is True
-    return enabled is True
+_is_rule_disabled = is_rule_disabled
+_is_order_enabled = target_order_enabled
 
 
 def _select_phase(phases: List[Dict], progress_ratio: float) -> Dict:
@@ -183,7 +188,7 @@ def _min_active_sell_profit(sell_rules: List[Dict]) -> float:
         if not _is_rule_disabled(rule)
     ]
     if not active_sell_rules:
-        return 0.1
+        return DEFAULT_RAOEO_PROFIT
     return min(float(rule.get("profit", 0.0)) for rule in active_sell_rules)
 
 

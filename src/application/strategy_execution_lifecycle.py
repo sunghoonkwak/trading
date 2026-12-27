@@ -4,6 +4,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 from application.order_report_service import OrderReportService
 from application.strategy_run_service import StrategyHistoryService
+from domain.strategy.constants import (
+    target_has_enabled_orders,
+    target_order_enabled,
+)
 
 
 @dataclass
@@ -45,16 +49,7 @@ def active_targets(config: Dict, strategy_key: str) -> Dict:
     }
 
 
-def target_order_enabled(target: Dict, side: str) -> bool:
-    """Return whether one target order side is enabled."""
-    enabled = target.get("enabled", True)
-    if isinstance(enabled, dict):
-        return enabled.get(side, True) is True
-    return enabled is True
-
-
-def _target_has_enabled_orders(target: Dict) -> bool:
-    return target_order_enabled(target, "buy") or target_order_enabled(target, "sell")
+_target_has_enabled_orders = target_has_enabled_orders
 
 
 def history_for_date(history: List[Dict], today: str) -> Optional[Dict]:

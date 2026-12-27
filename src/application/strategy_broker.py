@@ -50,7 +50,14 @@ def scoped_strategy_config(config: Dict[str, Any], broker_name: str) -> Dict[str
     if not isinstance(brokers, dict):
         raise ValueError("strategy_brokers must be an object")
 
-    broker_config = brokers.get(broker_name)
+    broker_config = next(
+        (
+            value
+            for key, value in brokers.items()
+            if str(key).strip().lower() == broker_name
+        ),
+        None,
+    )
     if not isinstance(broker_config, dict):
         raise ValueError(f"Strategy broker {broker_name} is not configured")
     strategies = broker_config.get("strategies")

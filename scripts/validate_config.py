@@ -3,17 +3,30 @@
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from domain.portfolio.scope import BROKER_ACCOUNT_NAMES
+from domain.strategy.constants import (
+    ALLOWED_RAOEO_BUY_TYPES,
+    ALLOWED_RAOEO_SELL_TYPES,
+    is_rule_disabled,
+    target_has_enabled_orders,
+)
+
 DEFAULT_CONFIG_PATH = Path.home() / "KIS_config" / "strategy_config.json"
 FALLBACK_CONFIG_PATH = REPO_ROOT / "templates" / "strategy_config.json"
 DEFAULT_STOCKS_PATH = REPO_ROOT / "src" / "infrastructure" / "stock_configuration.json"
 
-ALLOWED_BUY_TYPES = {"normal", "average", "filling"}
-ALLOWED_SELL_TYPES = {"LOC", "Limit"}
-ALLOWED_BROKERS = {"kis", "toss"}
+ALLOWED_BUY_TYPES = set(ALLOWED_RAOEO_BUY_TYPES)
+ALLOWED_SELL_TYPES = set(ALLOWED_RAOEO_SELL_TYPES)
+ALLOWED_BROKERS = set(BROKER_ACCOUNT_NAMES)
 
 
 def _load_json(path: Path) -> Dict[str, Any]:
@@ -22,11 +35,7 @@ def _load_json(path: Path) -> Dict[str, Any]:
 
 
 def _is_disabled(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"true", "1", "yes", "on"}
-    return False
+    return is_rule_disabled({"disable": value})
 
 
 def _number(value: Any) -> Optional[float]:
@@ -39,12 +48,13 @@ def _number(value: Any) -> Optional[float]:
 
 def _registered_tickers(stock_config: Dict[str, Any]) -> Set[str]:
     tickers: Set[str] = set()
-    for entries in stock_config.values():
+    for market in ("KR", "US"):
+        entries = stock_config.get(market, [])
         if not isinstance(entries, list):
             continue
         for entry in entries:
             if isinstance(entry, dict) and entry.get("ticker"):
-                tickers.add(str(entry["ticker"]))
+                tickers.add(str(entry["ticker"]).strip())
     return tickers
 
 
@@ -56,6 +66,15 @@ def _require_positive_number(
     number = _number(value)
     if number is None or number <= 0:
         errors.append(f"{label} must be a positive number")
+
+
+def _require_positive_int(
+    errors: List[str],
+    value: Any,
+    label: str,
+) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        errors.append(f"{label} must be a positive integer")
 
 
 def _validate_ratio(errors: List[str], value: Any, label: str) -> None:
@@ -191,7 +210,7 @@ def _validate_raoeo_target(
         errors.append(f"{ticker} is not registered in stock_configuration.json")
 
     _require_positive_number(errors, target.get("seed"), f"{ticker}.seed")
-    _require_positive_number(errors, target.get("duration"), f"{ticker}.duration")
+    _require_positive_int(errors, target.get("duration"), f"{ticker}.duration")
     _validate_target_enabled(errors, target, ticker)
 
     phases = target.get("phase")
@@ -217,6 +236,13 @@ def validate_strategy_config(
 
     brokers = strategy_config.get("strategy_brokers")
     if brokers is None:
+        legacy_broker = strategy_config.get("strategy_broker")
+        if legacy_broker is not None:
+            normalized_broker = str(legacy_broker).strip().lower()
+            if normalized_broker not in ALLOWED_BROKERS:
+                errors.append(
+                    f"strategy_broker must be one of {sorted(ALLOWED_BROKERS)}"
+                )
         _validate_broker_strategy(errors, strategy_config, registered)
         return errors
     if strategy_config.get("schema_version") != 2:
@@ -262,11 +288,13 @@ def _validate_broker_strategy(
     if cash_ticker and str(cash_ticker) not in registered:
         errors.append(f"cash_ticker {cash_ticker} is not registered in stock_configuration.json")
 
-    raoeo = strategy_config.get("raoeo", {})
+    if "raoeo" not in strategy_config:
+        return
+    raoeo = strategy_config["raoeo"]
     if not isinstance(raoeo, dict):
         errors.append("raoeo must be an object")
         return
-    if not raoeo.get("enabled", False):
+    if not raoeo.get("enabled", True):
         return
 
     targets = raoeo.get("targets", {})
@@ -301,8 +329,10 @@ def _enabled_raoeo_targets(strategy_config: Dict[str, Any]) -> List[str]:
             )
         return targets
 
-    raoeo = strategy_config.get("raoeo", {})
-    if not isinstance(raoeo, dict) or not raoeo.get("enabled", False):
+    if "raoeo" not in strategy_config:
+        return []
+    raoeo = strategy_config["raoeo"]
+    if not isinstance(raoeo, dict) or not raoeo.get("enabled", True):
         return []
 
     targets = raoeo.get("targets", {})
@@ -312,15 +342,11 @@ def _enabled_raoeo_targets(strategy_config: Dict[str, Any]) -> List[str]:
     return [
         str(ticker)
         for ticker, target in targets.items()
-        if isinstance(target, dict) and _target_has_enabled_orders(target)
+        if isinstance(target, dict) and target_has_enabled_orders(target)
     ]
 
 
-def _target_has_enabled_orders(target: Dict[str, Any]) -> bool:
-    enabled = target.get("enabled", True)
-    if isinstance(enabled, dict):
-        return enabled.get("buy", True) is True or enabled.get("sell", True) is True
-    return enabled is True
+_target_has_enabled_orders = target_has_enabled_orders
 
 
 def _success_report(

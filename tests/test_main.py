@@ -253,6 +253,42 @@ def test_cli_returns_failure_for_invalid_config(tmp_path, capsys):
     assert "SOXL.seed" in output
 
 
+def test_validate_config_and_runtime_align_on_duration_enabled_and_disable():
+    from application.strategy_broker import configured_strategy_broker_names, scoped_strategy_config
+    from domain.strategy.raoeo import calculate_orders
+
+    config = _strategy_config()
+    target = _toss_strategy(config)["raoeo"]["targets"]["SOXL"]
+    target["duration"] = 0.5
+    errors = validate_config.validate_strategy_config(config, _stock_config())
+    assert any("SOXL.duration must be a positive integer" in error for error in errors)
+
+    # Omitted raoeo.enabled defaults to True (same as runtime) so invalid targets are caught.
+    config2 = _strategy_config()
+    del _toss_strategy(config2)["raoeo"]["enabled"]
+    _toss_strategy(config2)["raoeo"]["targets"]["SOXL"]["seed"] = 0
+    errors2 = validate_config.validate_strategy_config(config2, _stock_config())
+    assert any("SOXL.seed" in error for error in errors2)
+
+    # Disabled rules using "yes" are ignored consistently by validator and raoeo runtime.
+    config3 = _strategy_config()
+    target3 = _toss_strategy(config3)["raoeo"]["targets"]["SOXL"]
+    target3["phase"][0]["buy"].append({"type": "bad_type", "ratio": 99, "disable": "yes"})
+    assert validate_config.validate_strategy_config(config3, _stock_config()) == []
+    orders, _ = calculate_orders(
+        {"SOXL": target3},
+        {"SOXL": {"qty": 0, "avg_price": 0.0, "cur_price": 20.0}},
+        {"SOXL": 20.0},
+    )
+    assert orders
+
+    # Uppercase broker key in strategy_brokers works consistently across discovery and scoping.
+    config4 = _strategy_config()
+    config4["strategy_brokers"]["TOSS"] = config4["strategy_brokers"].pop("toss")
+    assert configured_strategy_broker_names(config4) == ["toss"]
+    assert scoped_strategy_config(config4, "toss")["strategy_broker"] == "toss"
+
+
 import asyncio
 import os
 import sys

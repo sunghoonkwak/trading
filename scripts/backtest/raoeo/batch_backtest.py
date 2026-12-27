@@ -19,7 +19,7 @@ if src_path not in sys.path:
 # Import simulation logic from backtest_raoeo
 # We need to make sure we can import it.
 sys.path.insert(0, script_dir)
-from backtest_raoeo import run_simulation, load_config
+from backtest_raoeo import calculate_cagr, load_config, run_simulation
 
 DEFAULT_BENCHMARKS = "SOXX,VOO,QQQ"
 
@@ -97,20 +97,6 @@ def parse_args(argv=None):
     )
     return parser.parse_args(argv)
 
-
-def calculate_cagr(realized_profit, initial_seed, start_date, end_date):
-    days = (end_date - start_date).days
-    years = days / 365.25 if days > 0 else 1.0
-    roi_ratio = realized_profit / initial_seed if initial_seed > 0 else 0
-    
-    if roi_ratio <= -1.0: # Total loss
-        return -1.0
-    
-    try:
-        cagr = ((1 + roi_ratio) ** (1 / years) - 1)
-        return cagr
-    except:
-        return 0.0
 
 def main(argv=None):
     args = parse_args(argv)

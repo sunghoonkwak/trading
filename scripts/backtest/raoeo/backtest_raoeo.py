@@ -14,31 +14,72 @@ if src_path not in sys.path:
     sys.path.insert(0, src_path)
 
 from domain.strategy.base import OrderSide
+from domain.strategy.constants import ORDER_TYPE_LOC
 from domain.strategy.raoeo import calculate_orders
-from infrastructure.kis.constants import ORDER_TYPE_US_LOC, ORDER_TYPE_US_LIMIT
 
 # Configure logging to WARNING so calculate_orders logs don't spam output
 logging.basicConfig(level=logging.WARNING, format="%(message)s")
 
-CONFIG_PATH = os.path.expanduser("~/KIS_config/strategy_config.json")
-def load_config(ticker: str):
+
+def calculate_cagr(realized_profit, initial_seed, start_date, end_date):
+    """Calculate compound annual growth rate for a backtest period."""
+    days = (end_date - start_date).days
+    years = days / 365.25 if days > 0 else 1.0
+    roi_ratio = realized_profit / initial_seed if initial_seed > 0 else 0.0
+    if roi_ratio <= -1.0:
+        return -1.0
+    try:
+        return (1 + roi_ratio) ** (1 / years) - 1
+    except Exception:
+        return 0.0
+
+
+def _extract_raoeo_target_config(config_data: dict, ticker: str, broker: str | None = None) -> dict | None:
+    brokers = config_data.get("strategy_brokers")
+    if isinstance(brokers, dict):
+        broker_names = [broker.lower()] if broker else list(brokers.keys())
+        for name in broker_names:
+            broker_cfg = brokers.get(name)
+            if not isinstance(broker_cfg, dict):
+                continue
+            if not broker and not broker_cfg.get("enabled", False):
+                continue
+            target = (
+                broker_cfg.get("strategies", {})
+                .get("raoeo", {})
+                .get("targets", {})
+                .get(ticker)
+            )
+            if isinstance(target, dict):
+                cfg = dict(target)
+                if broker_cfg.get("cash_ticker"):
+                    cfg["cash_ticker"] = broker_cfg["cash_ticker"]
+                return cfg
+        return None
+
+    target = config_data.get("raoeo", {}).get("targets", {}).get(ticker)
+    if not isinstance(target, dict):
+        return None
+    cfg = dict(target)
+    if config_data.get("cash_ticker"):
+        cfg["cash_ticker"] = config_data["cash_ticker"]
+    return cfg
+
+
+def load_config(ticker: str, config_path: str | None = None, broker: str | None = None):
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    config_path = os.path.join(script_dir, "strategy_config.json")
+    resolved_path = config_path or os.path.join(script_dir, "strategy_config.json")
 
     try:
-        with open(config_path, 'r', encoding='utf-8') as f:
+        with open(resolved_path, 'r', encoding='utf-8') as f:
             config_data = json.load(f)
     except FileNotFoundError:
-        raise ValueError(f"Config file not found: {config_path}")
+        raise ValueError(f"Config file not found: {resolved_path}")
 
-    cfg = config_data.get("raoeo", {}).get("targets", {}).get(ticker)
+    cfg = _extract_raoeo_target_config(config_data, ticker, broker=broker)
     if not cfg:
         raise ValueError(f"RAOEO configuration for {ticker} not found in strategy_config.json")
-    
-    cash_ticker = config_data.get("cash_ticker")
-    if cash_ticker:
-        cfg["cash_ticker"] = cash_ticker
-        
+
     return cfg
 
 class SimulationState:
@@ -203,7 +244,7 @@ def run_simulation(df: pd.DataFrame, ticker: str, config: dict, case: int, compo
         for sell in sell_orders:
             target_px = sell.price
             sell_qty = sell.quantity
-            stype = "LOC" if sell.order_type == ORDER_TYPE_US_LOC else "Limit"
+            stype = "LOC" if sell.order_type == ORDER_TYPE_LOC else "Limit"
 
             executed = False
             exec_price = 0.0
@@ -469,7 +510,12 @@ def main():
         roi_perc = roi_ratio * 100
         roi = f"{roi_perc:.2f}%" if state.initial_seed > 0 else "-"
 
-        cagr_val = ((1 + roi_ratio) ** (1 / years) - 1) if years > 0 and (1 + roi_ratio) > 0 else 0
+        cagr_val = calculate_cagr(
+            total_realized,
+            state.initial_seed,
+            df.index[0],
+            df.index[-1],
+        )
         cagr = f"{cagr_val * 100:.2f}%" if state.initial_seed > 0 else "-"
 
         tltw_info = f"<br>(TLTW 차익: ${state.tltw_realized_profit:.2f}, 배당: ${state.tltw_dividends:.2f}, 잔여현금: ${state.cash:.2f})" if config.get("cash_ticker") else ""
@@ -494,8 +540,7 @@ def main():
     qqq_roi = get_buy_and_hold_roi("QQQ", ref_start, ref_end)
 
     def print_benchmark(name, b_roi):
-        b_ratio = b_roi / 100.0
-        b_cagr_val = ((1 + b_ratio) ** (1 / years) - 1) if years > 0 and (1 + b_ratio) > 0 else 0
+        b_cagr_val = calculate_cagr(b_roi, 100.0, df.index[0], df.index[-1])
         b_cagr = f"{b_cagr_val * 100:.2f}%"
         print(f"| **{name}** | {b_roi:.2f}% | **{b_cagr}** | - | - | - | - | - | - |")
 
