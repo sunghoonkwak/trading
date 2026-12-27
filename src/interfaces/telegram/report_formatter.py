@@ -12,6 +12,23 @@ from domain.strategy.base import StrategyOrder, StrategyStatus
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
 
 _BROKER_ACCOUNT_NAMES = BROKER_ACCOUNT_NAMES
+_BLOCKED_STRATEGY_STATUSES = frozenset({
+    StrategyStatus.HOLIDAY,
+    StrategyStatus.DISABLED,
+    StrategyStatus.NON_MARKET_TIME,
+})
+
+
+def is_strategy_report_blocked(report: Dict) -> bool:
+    """Return whether a strategy preview report cannot be executed."""
+    return report.get("status") in _BLOCKED_STRATEGY_STATUSES
+
+
+def _format_price_with_pnl(cur_p: float, avg_p: float) -> str:
+    """Format ``cur $X.XX avg $Y.YY (+Z.ZZ%)`` consistently across reports."""
+    profit_pct = ((cur_p - avg_p) / avg_p * 100) if avg_p > 0 else 0.0
+    sign = "+" if profit_pct >= 0 else ""
+    return f"cur ${cur_p:.2f} avg ${avg_p:.2f} ({sign}{profit_pct:.2f}%)"
 
 
 def _format_market_status_line(report: Dict) -> str:
@@ -128,14 +145,8 @@ def _format_single_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
                 cur_p = ti.get("cur_price", 0)
                 avg_p = ti.get("avg_price", 0)
 
-                profit_pct = 0.0
-                if avg_p > 0:
-                    profit_pct = (cur_p - avg_p) / avg_p * 100
-
-                sign = "+" if profit_pct >= 0 else ""
-
                 # Format: SOXL Phase1 (11.5%) cur $10.00 avg $9.00 (+11.11%)
-                lines.append(f"\n  <b>{ticker}</b> {phase} ({progress:.1f}%) cur ${cur_p:.2f} avg ${avg_p:.2f} ({sign}{profit_pct:.2f}%)")
+                lines.append(f"\n  <b>{ticker}</b> {phase} ({progress:.1f}%) {_format_price_with_pnl(cur_p, avg_p)}")
 
                 for o in t_orders:
                     is_done = o in succeeded
@@ -172,14 +183,10 @@ def _format_single_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
 
                 cur_p = ctx.get('cur_price', 0)
                 avg_p = ctx.get('avg_price', 0)
-                profit_pct = 0.0
-                if avg_p > 0:
-                    profit_pct = (cur_p - avg_p) / avg_p * 100
-                sign = "+" if profit_pct >= 0 else ""
 
                 diff_str = f"${daily_target:,.0f}" if daily_target >= 0 else f"-${abs(daily_target):,.0f}"
 
-                lines.append(f"\n  <b>{ticker}</b> (Day {day_count}) cur ${cur_p:.2f} avg ${avg_p:.2f} ({sign}{profit_pct:.2f}%)")
+                lines.append(f"\n  <b>{ticker}</b> (Day {day_count}) {_format_price_with_pnl(cur_p, avg_p)}")
                 lines.append(f"    Tgt ${target_val:,.0f} | Cur ${cur_val:,.0f} | Diff {diff_str}")
 
                 t_orders = orders_by_ticker.get(ticker, [])
@@ -286,14 +293,10 @@ def _format_single_rebalancing_report(reb_report: Dict) -> str:
 
             cur_p = data.get('cur_price', 0)
             avg_p = data.get('avg_price', 0)
-            profit_pct = 0.0
-            if avg_p > 0:
-                profit_pct = (cur_p - avg_p) / avg_p * 100
-            sign = "+" if profit_pct >= 0 else ""
 
             diff_sign = "+" if diff_w > 0 else ""
             lines.append(f"    • {ticker}: {cur_w}% ({diff_sign}{diff_w}%p) | {qty}sh (${val:,.1f})")
-            lines.append(f"      cur ${cur_p:.2f} avg ${avg_p:.2f} ({sign}{profit_pct:.2f}%)")
+            lines.append(f"      {_format_price_with_pnl(cur_p, avg_p)}")
         lines.append("")
 
     # Status display

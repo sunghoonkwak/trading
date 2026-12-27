@@ -6,7 +6,9 @@ from application.order_report_service import OrderReportService
 from application.strategy_run_service import StrategyHistoryService
 from domain.strategy.constants import (
     target_has_enabled_orders,
-    target_order_enabled,
+)
+from domain.strategy.constants import (
+    target_order_enabled as target_order_enabled,
 )
 
 

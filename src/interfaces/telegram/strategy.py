@@ -21,16 +21,18 @@ from telegram.ext import (
 )
 
 from application.strategy_run_service import StrategyRunService
-from domain.strategy.base import StrategyStatus
 from domain.strategy.constants import TZ_ET
-from interfaces.telegram.report_formatter import format_strategy_report
+from interfaces.telegram.report_formatter import (
+    format_strategy_report,
+    is_strategy_report_blocked,
+)
 
 from .system import (
     clear_runtime_confirmation_pending,
     get_pending_confirmation_warning,
     mark_runtime_confirmation_pending,
 )
-from .utils import wrap_edit, wrap_edit_message, wrap_reply
+from .utils import expire_conversation_message, wrap_edit, wrap_reply
 
 STRATEGY_CONFIRM = 0
 
@@ -86,13 +88,8 @@ async def _cmd_strategy(
         await wrap_reply(update, f"⚠️ Error calculating strategies: {e}")
         return ConversationHandler.END
 
-    # Check if executable
-    is_blocked = lambda r: r.get('status') in (
-        StrategyStatus.HOLIDAY, StrategyStatus.DISABLED, StrategyStatus.NON_MARKET_TIME
-    )
-
-    raoeo_has_orders = bool(raoeo_rep.get('pending_orders')) and not is_blocked(raoeo_rep)
-    va_has_orders = bool(va_rep.get('pending_orders')) and not is_blocked(va_rep)
+    raoeo_has_orders = bool(raoeo_rep.get('pending_orders')) and not is_strategy_report_blocked(raoeo_rep)
+    va_has_orders = bool(va_rep.get('pending_orders')) and not is_strategy_report_blocked(va_rep)
 
     has_orders = raoeo_has_orders or va_has_orders
     cash_funding_required = False
@@ -272,18 +269,7 @@ async def _handle_strategy_callback(
 
 async def _strategy_timeout(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_data = cast(dict[Any, Any], context.user_data)
-    if 'strategy_msg_id' in user_data:
-        try:
-            from .bot import _chat_id
-            if _chat_id:
-                await wrap_edit_message(
-                    chat_id=_chat_id,
-                    message_id=user_data['strategy_msg_id'],
-                    text="⏱️ <i>Session expired.</i>",
-                    parse_mode='HTML'
-                )
-        except:
-            pass
+    await expire_conversation_message(user_data.get('strategy_msg_id'))
     user_data.pop('strategy_raoeo', None)
     user_data.pop('strategy_va', None)
     clear_runtime_confirmation_pending(context)

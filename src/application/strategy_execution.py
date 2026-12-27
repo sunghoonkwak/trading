@@ -16,9 +16,6 @@ from application import strategy_cash_funding, strategy_runners
 from application.order_report_service import OrderReportService
 from application.order_submission_service import DurableOrderSubmissionService
 from application.strategy_history_repository import (
-    save_cash_funding_result as _save_cash_funding_result,
-)
-from application.strategy_history_repository import (
     save_strategy,
 )
 from application.strategy_run_service import (
@@ -402,10 +399,7 @@ def _save_strategy_to_history(
     history_service: Optional[StrategyHistoryService] = None,
 ) -> None:
     """Save a strategy's result to the unified history file."""
-    service = history_service or StrategyHistoryService(
-        load=_load_history,
-        save=_require_dependencies().save_history,
-    )
+    service = history_service or _legacy_runtime().history_service()
     save_strategy(service, today_str, strategy_key, strategy_data)
 
 
@@ -435,14 +429,7 @@ def save_raoeo_cash_funding_result(
     today_str: str, result: Dict[str, Any]
 ) -> List[Dict[str, Any]]:
     """Store a manual funding result without turning it into a retry order."""
-    return _save_cash_funding_result(
-        StrategyHistoryService(
-            load=_load_history,
-            save=_require_dependencies().save_history,
-        ),
-        today_str,
-        result,
-    )
+    return _legacy_runtime().save_cash_funding_result(today_str, result)
 
 
 def run_raoeo_strategy(

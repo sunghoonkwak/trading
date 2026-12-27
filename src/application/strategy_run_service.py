@@ -169,6 +169,20 @@ class StrategyHistoryService:
             raise RuntimeError("Failed to save strategy_history.json.")
         return {"date": target_date, "removed": removed}
 
+    def _upsert_date_container(
+        self,
+        history: list[Any],
+        date: str,
+    ) -> dict[str, Any]:
+        entry = next(
+            (item for item in history if isinstance(item, dict) and item.get("date") == date),
+            None,
+        )
+        if entry is None:
+            entry = {"date": date}
+            history.insert(0, entry)
+        return self._strategy_container(entry)
+
     def save_strategy(
         self,
         date: str,
@@ -177,14 +191,7 @@ class StrategyHistoryService:
     ) -> None:
         """Upsert one strategy result and retain the newest 200 dates."""
         history = self._load_document()
-        entry = next(
-            (item for item in history if isinstance(item, dict) and item.get("date") == date),
-            None,
-        )
-        if entry is None:
-            entry = {"date": date}
-            history.insert(0, entry)
-        strategy_container = self._strategy_container(entry)
+        strategy_container = self._upsert_date_container(history, date)
         previous = strategy_container.get(strategy_key, {})
         if strategy_key == "raoeo" and previous.get("cash_funding_results"):
             strategy_data.setdefault("cash_funding_results", previous["cash_funding_results"])
@@ -199,14 +206,7 @@ class StrategyHistoryService:
     ) -> list[dict[str, Any]]:
         """Upsert a manual RAOEO cash-funding result by correlation ID."""
         history = self._load_document()
-        entry = next(
-            (item for item in history if isinstance(item, dict) and item.get("date") == date),
-            None,
-        )
-        if entry is None:
-            entry = {"date": date}
-            history.insert(0, entry)
-        strategy_container = self._strategy_container(entry)
+        strategy_container = self._upsert_date_container(history, date)
         raoeo_data = strategy_container.setdefault("raoeo", {"orders": []})
         results = raoeo_data.setdefault("cash_funding_results", [])
         correlation_id = record.get("correlation_id")

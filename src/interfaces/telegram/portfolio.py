@@ -42,7 +42,7 @@ from interfaces.telegram.portfolio_formatter import (
     format_weight_diffs,
 )
 
-from .utils import wrap_edit, wrap_edit_message, wrap_reply
+from .utils import expire_conversation_message, wrap_edit, wrap_reply
 
 # Conversation states
 SELECT_TICKER = 0
@@ -289,15 +289,7 @@ async def _timeout_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         user_data.pop('portfolio_data', None)
         last_msg_id = user_data.pop('last_port_msg_id', None)
-        if last_msg_id:
-            from .bot import _chat_id
-            if _chat_id:
-                await wrap_edit_message(
-                    chat_id=_chat_id,
-                    message_id=last_msg_id,
-                    text="⏳ <b>Session Expired.</b>",
-                    parse_mode='HTML'
-                )
+        await expire_conversation_message(last_msg_id, "⏳ <b>Session Expired.</b>")
     except Exception as e:
         logging.error(f"[TG] Timeout process error: {e}")
 

@@ -93,6 +93,36 @@ def set_telegram_bot(
     except RuntimeError:
         logging.warning("[TG] set_telegram_bot called without a running loop")
 
+
+def get_chat_id() -> Optional[str]:
+    """Return the configured Telegram chat ID."""
+    if _chat_id:
+        return _chat_id
+    from . import bot as telegram_bot
+
+    return telegram_bot._chat_id
+
+
+async def expire_conversation_message(
+    message_id: Optional[int],
+    text: str = "⏱️ <i>Session expired.</i>",
+) -> None:
+    """Best-effort edit of an expired interactive Telegram message."""
+    if not message_id:
+        return
+    chat_id = get_chat_id()
+    if not chat_id:
+        return
+    try:
+        await wrap_edit_message(
+            chat_id=chat_id,
+            message_id=message_id,
+            text=text,
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        logging.debug("[TG] Failed to expire message %s: %s", message_id, exc)
+
 async def wrap_send(text: str, **kwargs):
     """
     Wrapper for bot.send_message that alerts the first line.

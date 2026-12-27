@@ -236,6 +236,27 @@ def wire_telegram_notification_adapters(*, display_module: Any) -> None:
     configure_warning_notifier(send_notification)
 
 
+def _build_websocket_state_publisher(update_state: Any, websocket_status_enum: Any) -> Any:
+    """Create a broker WebSocket status publisher from a shared state mapping."""
+    status_by_name = {
+        "connected": websocket_status_enum.CONNECTED,
+        "connecting": websocket_status_enum.CONNECTING,
+        "reconnecting": websocket_status_enum.RECONNECTING,
+        "disconnected": websocket_status_enum.DISCONNECTED,
+        "error": websocket_status_enum.ERROR,
+    }
+
+    def publish_state(status_name: str, error: str | None = None) -> None:
+        status = status_by_name.get(status_name)
+        if status is not None:
+            update_state(
+                ws_status=status,
+                **({"last_error": error} if error else {}),
+            )
+
+    return publish_state
+
+
 def build_toss_websocket_runtime(
     *,
     display_module: Any,
@@ -258,21 +279,10 @@ def build_toss_websocket_runtime(
         stock_info_lookup=config_module.get_stock_info,
     )
 
-    websocket_status_by_name = {
-        "connected": WebSocketStatus.CONNECTED,
-        "connecting": WebSocketStatus.CONNECTING,
-        "reconnecting": WebSocketStatus.RECONNECTING,
-        "disconnected": WebSocketStatus.DISCONNECTED,
-        "error": WebSocketStatus.ERROR,
-    }
-
-    def publish_toss_ws_state(status_name: str, error: str | None = None) -> None:
-        status = websocket_status_by_name.get(status_name)
-        if status is not None:
-            update_toss_state(
-                ws_status=status,
-                **({"last_error": error} if error else {}),
-            )
+    publish_toss_ws_state = _build_websocket_state_publisher(
+        update_toss_state,
+        WebSocketStatus,
+    )
 
     def build_subscriptions(access_token: str) -> list[tuple[str, list[str]]]:
         account_seq = get_default_account_seq(access_token)
@@ -363,24 +373,10 @@ def configure_kis_runtime_adapters(*, display_module: Any, trading_config: Any) 
             **({"last_error": error} if error else {}),
         )
 
-    websocket_status_by_name = {
-        "connected": WebSocketStatus.CONNECTED,
-        "connecting": WebSocketStatus.CONNECTING,
-        "reconnecting": WebSocketStatus.RECONNECTING,
-        "disconnected": WebSocketStatus.DISCONNECTED,
-        "error": WebSocketStatus.ERROR,
-    }
-
-    def publish_websocket_state(
-        status_name: str,
-        error: str | None = None,
-    ) -> None:
-        status = websocket_status_by_name.get(status_name)
-        if status is not None:
-            update_kis_state(
-                ws_status=status,
-                **({"last_error": error} if error else {}),
-            )
+    publish_websocket_state = _build_websocket_state_publisher(
+        update_kis_state,
+        WebSocketStatus,
+    )
 
     worker_thread_status_by_name = {
         "running": ThreadStatus.RUNNING,

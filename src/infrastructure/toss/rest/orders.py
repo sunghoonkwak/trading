@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Callable, cast
 from urllib import parse, request
@@ -12,7 +11,6 @@ from infrastructure.toss.client import (
     get_result,
     post_json_result,
     request_account_result,
-    request_json,
 )
 
 _ORDER_TYPES = {"LIMIT", "MARKET"}

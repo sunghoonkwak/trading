@@ -12,7 +12,6 @@ from domain.portfolio.scope import (
     normalize_portfolio_scope,
 )
 
-
 _empty_source = empty_portfolio_source
 
 
