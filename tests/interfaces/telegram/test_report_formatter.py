@@ -120,6 +120,48 @@ def test_strategy_report_separates_broker_reports():
     assert report.count("RAOEO") == 2
 
 
+def test_strategy_report_includes_multi_broker_cash_funding_results():
+    funding_sale = _order("SGOV", OrderSide.SELL, 3, 100)
+    funding_result = {"success": True, "order": funding_sale, "broker": "toss"}
+    report = format_strategy_report(
+        {
+            "cash_funding_results": [funding_result],
+            "broker_reports": {
+                "toss": {"status": "executed", "orders": [], "execution_results": []},
+                "kis": {"status": "skipped", "orders": []},
+            },
+        },
+        {
+            "broker_reports": {
+                "toss": {"status": "disabled", "orders": []},
+                "kis": {"status": "disabled", "orders": []},
+            }
+        },
+    )
+
+    toss_section, kis_section = report.split("🏦 <b>한국투자증권</b>")
+    assert "SGOV SELL 3 @ 100" in toss_section
+    assert "1/1 succeeded" in toss_section
+    assert "SGOV SELL" not in kis_section
+
+    # Does not duplicate when broker report already carries cash_funding_results
+    dedup_report = format_strategy_report(
+        {
+            "cash_funding_results": [funding_result],
+            "broker_reports": {
+                "toss": {
+                    "status": "executed",
+                    "orders": [],
+                    "cash_funding_results": [funding_result],
+                },
+                "kis": {"status": "skipped", "orders": []},
+            },
+        },
+        {"broker_reports": {"toss": {"status": "disabled"}, "kis": {"status": "disabled"}}},
+    )
+    assert dedup_report.count("SGOV SELL 3 @ 100") == 1
+
+
 def test_strategy_report_formats_value_averaging_contexts_and_order_types():
     loc_order = _order("SOXL", OrderSide.BUY, 4, 12)
     report = format_strategy_report(

@@ -228,15 +228,42 @@ def format_strategy_report(raoeo_report: Dict, va_report: Dict) -> str:
 
     raoeo_brokers = raoeo_brokers if isinstance(raoeo_brokers, dict) else {}
     va_brokers = va_brokers if isinstance(va_brokers, dict) else {}
-    broker_names = dict.fromkeys([*raoeo_brokers, *va_brokers])
+    broker_names = list(dict.fromkeys([*raoeo_brokers, *va_brokers]))
+
+    top_funding_results = raoeo_report.get("cash_funding_results") or []
+    routed_funding: dict[str, list[dict]] = {}
+    unmatched_funding: list[dict] = []
+    for item in top_funding_results:
+        broker_key = item.get("broker") if isinstance(item, dict) else None
+        if broker_key in broker_names:
+            routed_funding.setdefault(broker_key, []).append(item)
+        elif broker_key is None and len(broker_names) == 1:
+            routed_funding.setdefault(broker_names[0], []).append(item)
+        else:
+            unmatched_funding.append(item)
+
     sections = []
     for broker in broker_names:
         heading = _BROKER_ACCOUNT_NAMES.get(broker, broker.upper())
+        broker_raoeo = raoeo_brokers.get(broker, {"status": StrategyStatus.DISABLED})
+        if (
+            isinstance(broker_raoeo, dict)
+            and not broker_raoeo.get("cash_funding_results")
+            and routed_funding.get(broker)
+        ):
+            broker_raoeo = {
+                **broker_raoeo,
+                "cash_funding_results": routed_funding[broker],
+            }
         body = _format_single_strategy_report(
-            raoeo_brokers.get(broker, {"status": StrategyStatus.DISABLED}),
+            broker_raoeo,
             va_brokers.get(broker, {"status": StrategyStatus.DISABLED}),
         )
         sections.append(f"🏦 <b>{heading}</b>\n{body}")
+
+    if unmatched_funding:
+        sections.append("\n".join(_format_execution_results(unmatched_funding)).lstrip("\n"))
+
     return "\n\n".join(sections)
 
 

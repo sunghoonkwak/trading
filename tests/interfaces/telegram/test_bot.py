@@ -378,6 +378,61 @@ def test_successful_cash_funding_runs_strategies_and_reports_sale(monkeypatch):
     assert formatted[0]["cash_funding_results"] == [funding_result]
 
 
+def test_successful_multi_broker_cash_funding_attaches_to_broker_report(monkeypatch):
+    funding_result = {
+        "order": StrategyOrder("BIL", OrderSide.SELL, 10, 99.0, "funding"),
+        "success": True,
+        "message": "Success",
+        "broker": "toss",
+    }
+    handler = telegram_strategy.StrategyCommandHandler(_strategy_dependencies(
+        strategy_run_service=SimpleNamespace(
+            run_suite=lambda *, execute: (
+                {
+                    "date": "2026-05-27",
+                    "broker_reports": {
+                        "toss": {"status": StrategyStatus.EXECUTED, "orders": []},
+                        "kis": {"status": StrategyStatus.SKIPPED, "orders": []},
+                    },
+                },
+                {
+                    "date": "2026-05-27",
+                    "broker_reports": {
+                        "toss": {"status": StrategyStatus.DISABLED, "orders": []},
+                        "kis": {"status": StrategyStatus.DISABLED, "orders": []},
+                    },
+                },
+            )
+        ),
+        execute_cash_funding=lambda report=None: (funding_result, {"required": True, "broker": "toss"}),
+        save_cash_funding_result=lambda _today, _result: None,
+    ))
+
+    edits = []
+
+    async def fake_edit(update, text, **kwargs):
+        edits.append(text)
+
+    monkeypatch.setattr(telegram_strategy, "wrap_edit", fake_edit)
+
+    class Query:
+        data = "strategy_with_cash_sale"
+
+        async def answer(self):
+            return None
+
+    class Update:
+        callback_query = Query()
+
+    class Context:
+        user_data = {"strategy_raoeo": {"date": "2026-05-27"}}
+
+    asyncio.run(handler.handle_strategy_callback(Update(), Context()))
+
+    assert "BIL SELL 10 @ 99.0" in edits[-1]
+    assert "1/1 succeeded" in edits[-1]
+
+
 def test_execute_without_cash_sale_skips_funding_and_runs_strategies(monkeypatch):
     calls = []
     handler = telegram_strategy.StrategyCommandHandler(_strategy_dependencies(

@@ -254,6 +254,16 @@ async def _handle_strategy_callback(
             raoeo_res, va_res = dependencies.strategy_run_service.run_suite(execute=True)
             if funding_result is not None:
                 raoeo_res["cash_funding_results"] = [funding_result]
+                broker_reports = raoeo_res.get("broker_reports")
+                funding_broker = (
+                    funding_result.get("broker")
+                    if isinstance(funding_result, dict)
+                    else None
+                )
+                if isinstance(broker_reports, dict) and funding_broker in broker_reports:
+                    broker_reports[funding_broker]["cash_funding_results"] = [
+                        funding_result
+                    ]
 
             final_report = format_strategy_report(raoeo_res, va_res)
             await wrap_edit(update, final_report, parse_mode='HTML')
