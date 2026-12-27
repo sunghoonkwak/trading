@@ -1,0 +1,427 @@
+# -*- coding: utf-8 -*-
+"""Composition-root wiring helpers used exclusively by ``src/main.py``."""
+
+import os
+from typing import Any, Callable
+
+
+def configure_gsheet_source(config_root: str) -> None:
+    """Configure the private Google Sheets service-account file path."""
+    from infrastructure.gsheet import configure_service_account_file
+
+    configure_service_account_file(os.path.join(config_root, "service-account.json"))
+
+
+def configure_kis_portfolio_source(*, display_module: Any, trading_config: Any) -> None:
+    """Configure KIS portfolio source feature flags, alerts, and serialized worker."""
+    from infrastructure.kis.worker import WorkerSerializedKisOperations
+    from infrastructure.portfolio.kis_source import (
+        configure_alert_publisher,
+        configure_feature_flags,
+        configure_serialized_operations,
+    )
+
+    configure_feature_flags(
+        rest_api_enabled=trading_config.is_kis_rest_api_enabled,
+        domestic_enabled=trading_config.is_kis_domestic_enabled,
+    )
+    configure_alert_publisher(display_module.add_alert)
+    configure_serialized_operations(WorkerSerializedKisOperations())
+
+
+def build_portfolio_service(
+    *,
+    config_root: str,
+    display_module: Any,
+    trading_config: Any,
+) -> Any:
+    """Compose the portfolio use case from runtime adapters."""
+    from application.portfolio_retrieval_service import PortfolioRetrievalService
+    from domain.portfolio.weights import calculate_target_weights
+    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.market_signals import get_fear_and_greed
+    from infrastructure.portfolio.composition import (
+        PortfolioServiceDependencies,
+    )
+    from infrastructure.portfolio.composition import (
+        build_portfolio_service as compose_portfolio_service,
+    )
+    from infrastructure.portfolio.integration import (
+        fetch_toss_exchange_rate,
+        fetch_toss_portfolio_source,
+        fetch_toss_prices,
+        get_cached_gsheet_portfolio,
+        send_telegram_warning,
+    )
+    from infrastructure.portfolio.kis_source import fetch_kis_portfolio_source
+    from infrastructure.system_state import is_kis_ready
+    from infrastructure.toss.portfolio import TOSS_ACCOUNT_KEY
+
+    configure_gsheet_source(config_root)
+    configure_kis_portfolio_source(
+        display_module=display_module,
+        trading_config=trading_config,
+    )
+    portfolio_source = PortfolioRetrievalService(
+        fetch_kis=fetch_kis_portfolio_source,
+        fetch_toss=fetch_toss_portfolio_source,
+        get_cached_gsheet=get_cached_gsheet_portfolio,
+        fetch_toss_exchange_rate=fetch_toss_exchange_rate,
+        fetch_toss_prices=fetch_toss_prices,
+        publish_alert=display_module.add_alert,
+        publish_warning=send_telegram_warning,
+        toss_account_key=TOSS_ACCOUNT_KEY,
+    )
+    return compose_portfolio_service(
+        PortfolioServiceDependencies(
+            is_kis_ready=is_kis_ready,
+            portfolio_source=portfolio_source,
+            save_portfolio=lambda value: save_json(ConfigFile.PORTFOLIO, value),
+            load_weights=lambda: load_json(ConfigFile.PORTFOLIO_WEIGHTS),
+            calculate_targets=calculate_target_weights,
+            fear_and_greed=get_fear_and_greed,
+            publish_alert=display_module.add_alert,
+        )
+    )
+
+
+def build_strategy_execution_runtime(
+    *,
+    portfolio_reader_factory: Callable[[], Any],
+) -> Any:
+    """Compose isolated broker runtimes wrapped by MultiBrokerStrategyExecutionRuntime."""
+    from application.multi_broker_strategy_runtime import (
+        MultiBrokerStrategyExecutionRuntime,
+    )
+    from application.strategy_broker import (
+        StrategyBrokerService,
+        configured_strategy_broker_names,
+        scoped_strategy_config,
+    )
+    from application.strategy_execution import (
+        StrategyExecutionDependencies,
+        StrategyExecutionRuntime,
+    )
+    from infrastructure import market_data, market_signals
+    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.kis import broker as kis_broker
+    from infrastructure.toss import broker as toss_broker
+
+    def load_strategy_config():
+        return load_json(ConfigFile.STRATEGY_CONFIG, default={})
+
+    runtimes = {}
+    for broker_name in configured_strategy_broker_names(load_strategy_config()):
+        load_broker_config = lambda name=broker_name: scoped_strategy_config(
+            load_strategy_config(), name
+        )
+        strategy_broker = StrategyBrokerService(
+            load_strategy_config=load_broker_config,
+            broker_name=broker_name,
+            kis_orderable_usd=kis_broker.get_orderable_usd,
+            toss_orderable_usd=toss_broker.get_orderable_usd,
+            kis_place_order=kis_broker.place_overseas_order,
+            toss_place_order=toss_broker.place_order,
+        )
+        dependencies = StrategyExecutionDependencies(
+            load_strategy_config=load_broker_config,
+            load_history=lambda: load_json(
+                ConfigFile.STRATEGY_HISTORY, default=[], strict=True
+            ),
+            save_history=lambda history: save_json(ConfigFile.STRATEGY_HISTORY, history),
+            fetch_prices=market_data.fetch_prices,
+            strategy_broker_name=strategy_broker.get_strategy_broker_name,
+            get_orderable_usd=strategy_broker.get_orderable_usd,
+            execute_order=strategy_broker.place_order,
+            portfolio_reader_factory=portfolio_reader_factory,
+            get_market_status=market_signals.get_us_market_status,
+            history_broker_name=broker_name,
+        )
+        runtimes[broker_name] = StrategyExecutionRuntime(dependencies)
+    return MultiBrokerStrategyExecutionRuntime(
+        runtimes,
+        configured_broker_names=lambda: configured_strategy_broker_names(
+            load_strategy_config()
+        ),
+    )
+
+
+def build_telegram_init_kwargs(
+    *,
+    portfolio_service_factory: Callable[[], Any],
+    strategy_runtime: Any,
+    runtime_controller: Any,
+    credentials_loader: Callable[[], tuple[str | None, str | None]],
+    display_module: Any,
+) -> dict[str, Any]:
+    """Assemble explicit Telegram adapter dependencies."""
+    from application.strategy_execution import normalize_strategy_history_date
+    from domain.portfolio.weights import get_cash_weight
+    from infrastructure import market_data, market_signals, order_admin
+    from infrastructure import trading_configuration as stock_configuration
+    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.portfolio import refresh_gsheet_cache
+    from infrastructure.portfolio.weight_diffs import (
+        WeightDiffDependencies,
+        get_weight_diffs,
+    )
+    from interfaces.telegram.memo import MemoStore
+    from interfaces.telegram.portfolio import PortfolioCommandDependencies
+    from interfaces.telegram.strategy import StrategyCommandDependencies
+
+    return {
+        "portfolio_dependencies": PortfolioCommandDependencies(
+            reader=portfolio_service_factory(),
+            market_reader=market_data,
+            order_reader=order_admin,
+            get_weight_diffs=lambda scope="all": get_weight_diffs(
+                scope,
+                WeightDiffDependencies(
+                    get_portfolio_data=lambda requested_scope: (
+                        portfolio_service_factory().get_portfolio_data(
+                            scope=requested_scope
+                        )
+                    ),
+                    load_weights=lambda: load_json(ConfigFile.PORTFOLIO_WEIGHTS),
+                    get_cash_weight=get_cash_weight,
+                    get_fear_and_greed=market_signals.get_fear_and_greed,
+                    fetch_price=market_data.fetch_price,
+                ),
+            ),
+            refresh_gsheet_cache=refresh_gsheet_cache,
+            load_stock_configuration=stock_configuration.load_stock_configuration,
+            get_fear_and_greed=market_signals.get_fear_and_greed,
+        ),
+        "strategy_dependencies": StrategyCommandDependencies(
+            strategy_run_service=strategy_runtime.strategy_run_service(),
+            clear_history=strategy_runtime.clear_history,
+            normalize_history_date=normalize_strategy_history_date,
+            prepare_cash_funding=strategy_runtime.prepare_cash_funding,
+            execute_cash_funding=strategy_runtime.execute_cash_funding,
+            save_cash_funding_result=strategy_runtime.save_cash_funding_result,
+        ),
+        "strategy_run_service": strategy_runtime.strategy_run_service(),
+        "memo_store": MemoStore(
+            load=lambda: load_json(ConfigFile.MEMO, default={}),
+            save=lambda memos: save_json(ConfigFile.MEMO, memos),
+            add_alert=display_module.add_alert,
+        ),
+        "runtime_controller": runtime_controller,
+        "credentials_loader": credentials_loader,
+        "add_alert": display_module.add_alert,
+    }
+
+
+def wire_telegram_notification_adapters(*, display_module: Any) -> None:
+    """Connect KIS and portfolio adapters to the initialized Telegram sender."""
+    from infrastructure.kis.event_handler import (
+        configure_notification_sender as configure_kis_event_notification_sender,
+    )
+    from infrastructure.kis.vendor_callbacks import (
+        configure_notification_sender as configure_kis_vendor_notification_sender,
+    )
+    from infrastructure.portfolio.integration import (
+        configure_alert_publisher,
+        configure_warning_notifier,
+    )
+    from interfaces.telegram.utils import send_notification
+
+    configure_kis_event_notification_sender(send_notification)
+    configure_kis_vendor_notification_sender(send_notification)
+    configure_alert_publisher(display_module.add_alert)
+    configure_warning_notifier(send_notification)
+
+
+def configure_kis_runtime_adapters(*, display_module: Any, trading_config: Any) -> None:
+    """Register KIS state publishers, WebSocket subscriptions, vendor hooks, and worker."""
+    from infrastructure.credentials import get_secrets_from_password
+    from infrastructure.kis import configure_kis_vendor_hooks
+    from infrastructure.kis.event_handler import on_result
+    from infrastructure.kis.rest_client import configure_state_publisher
+    from infrastructure.kis.vendor_callbacks import configure_runtime_collaborators
+    from infrastructure.kis.worker import (
+        configure_alert_publisher as configure_kis_worker_alert_publisher,
+    )
+    from infrastructure.kis.worker import (
+        configure_rest_api_enabled as configure_kis_worker_rest_api_enabled,
+    )
+    from infrastructure.kis.worker import (
+        configure_state_publisher as configure_kis_worker_state_publisher,
+    )
+    from infrastructure.kis.ws_manager import (
+        configure_alert_publisher as configure_ws_alert_publisher,
+    )
+    from infrastructure.kis.ws_manager import (
+        configure_event_handler,
+        configure_subscription_provider,
+    )
+    from infrastructure.kis.ws_manager import (
+        configure_state_publisher as configure_ws_state_publisher,
+    )
+    from infrastructure.system_state import (
+        AuthStatus,
+        ThreadStatus,
+        WebSocketStatus,
+        update_kis_state,
+    )
+
+    status_by_phase = {
+        "authenticating": AuthStatus.AUTHENTICATING,
+        "authenticated": AuthStatus.AUTHENTICATED,
+        "failed": AuthStatus.FAILED,
+    }
+
+    def publish_kis_auth_state(phase: str, error: str | None = None) -> None:
+        is_websocket = phase.startswith("ws_")
+        status = status_by_phase[phase.removeprefix("ws_")]
+        update_kis_state(
+            **({"ws_auth_status": status} if is_websocket else {"auth_status": status}),
+            **({"last_error": error} if error else {}),
+        )
+
+    websocket_status_by_name = {
+        "connected": WebSocketStatus.CONNECTED,
+        "connecting": WebSocketStatus.CONNECTING,
+        "reconnecting": WebSocketStatus.RECONNECTING,
+        "disconnected": WebSocketStatus.DISCONNECTED,
+        "error": WebSocketStatus.ERROR,
+    }
+
+    def publish_websocket_state(
+        status_name: str,
+        error: str | None = None,
+    ) -> None:
+        status = websocket_status_by_name.get(status_name)
+        if status is not None:
+            update_kis_state(
+                ws_status=status,
+                **({"last_error": error} if error else {}),
+            )
+
+    worker_thread_status_by_name = {
+        "running": ThreadStatus.RUNNING,
+        "stopped": ThreadStatus.STOPPED,
+    }
+
+    def publish_worker_thread_state(status_name: str) -> None:
+        status = worker_thread_status_by_name.get(status_name)
+        if status is not None:
+            update_kis_state(thread_status=status)
+
+    configure_subscription_provider(
+        domestic_enabled=trading_config.is_kis_domestic_enabled,
+        domestic_tickers=lambda: [
+            stock["ticker"]
+            for stock in trading_config.CONFIG.get("KR", [])
+            if not stock.get("disabled")
+        ],
+        overseas_tickers=lambda: [
+            stock["ticker"]
+            for stock in trading_config.CONFIG.get("US", [])
+            if not stock.get("disabled")
+        ],
+        market_prefix=trading_config.get_kis_market_prefix,
+    )
+    configure_ws_alert_publisher(display_module.add_alert)
+    configure_ws_state_publisher(publish_websocket_state)
+    configure_event_handler(on_result)
+
+    configure_state_publisher(publish_kis_auth_state)
+    configure_runtime_collaborators(
+        credential_provider=get_secrets_from_password,
+        alert_publisher=display_module.add_alert,
+        websocket_state_publisher=publish_websocket_state,
+    )
+
+    configure_kis_vendor_hooks()
+    configure_kis_worker_alert_publisher(display_module.add_alert)
+    configure_kis_worker_rest_api_enabled(trading_config.is_kis_rest_api_enabled)
+    configure_kis_worker_state_publisher(publish_worker_thread_state)
+
+
+def build_portfolio_runner(*, config_root: str) -> Any:
+    """Compose the daily portfolio report runner shared by scheduler and web UI."""
+    from infrastructure import market_signals
+    from infrastructure.runtime_settings import DEFAULT_USD_KRW_EXCHANGE_RATE
+    from interfaces.scheduler.portfolio_runner import (
+        SchedulerPortfolioRunner,
+        SchedulerReportDependencies,
+    )
+    from interfaces.telegram.portfolio_formatter import format_portfolio_summary
+    from interfaces.telegram.utils import send_notification
+
+    return SchedulerPortfolioRunner(
+        send_notification,
+        SchedulerReportDependencies(
+            history_dir=os.path.join(config_root, "portfolio_history"),
+            default_exchange_rate=DEFAULT_USD_KRW_EXCHANGE_RATE,
+            get_fear_and_greed=market_signals.get_fear_and_greed,
+        ),
+        format_portfolio_summary,
+    )
+
+
+def build_scheduler_runner(
+    *,
+    config_root: str,
+    portfolio_reader: Any,
+    strategy_runtime: Any,
+) -> Any:
+    """Compose SchedulerRunner with explicit strategy and portfolio runners."""
+    from interfaces.scheduler.order_runner import SchedulerOrderRunner
+    from interfaces.scheduler.runner import SchedulerRunner
+    from interfaces.telegram.report_formatter import (
+        format_rebalancing_report,
+        format_strategy_report,
+    )
+    from interfaces.telegram.utils import send_notification
+
+    return SchedulerRunner(
+        portfolio_reader=portfolio_reader,
+        order_runner=SchedulerOrderRunner(
+            strategy_run_service=strategy_runtime.strategy_run_service(),
+            notify=send_notification,
+            format_strategy_report=format_strategy_report,
+            format_rebalancing_report=format_rebalancing_report,
+        ),
+        portfolio_runner=build_portfolio_runner(config_root=config_root),
+    )
+
+
+def build_web_app(
+    *,
+    config_root: str,
+    portfolio_reader: Any,
+    runtime_is_running: Callable[[], bool],
+    event_pipe_module: Any,
+    run_manual_order_report: Callable[[], None],
+) -> Any:
+    """Compose the FastAPI web dashboard application with explicit dependencies."""
+    from application.order_report_service import OrderManagementService
+    from infrastructure import order_admin
+    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.runtime_settings import ENV_TRUE_VALUES
+    from interfaces.web import WebDependencies, create_web_app
+
+    portfolio_runner = build_portfolio_runner(config_root=config_root)
+    return create_web_app(
+        WebDependencies(
+            runtime_is_running=runtime_is_running,
+            set_broadcast_callback=event_pipe_module.set_web_broadcast_callback,
+            load_memos=lambda: load_json(ConfigFile.MEMO, default={}),
+            save_memos=lambda memos: save_json(ConfigFile.MEMO, memos),
+            portfolio_reader=portfolio_reader,
+            order_service=OrderManagementService(
+                sync_open_orders=order_admin.sync_open_orders,
+                fetch_open_orders=order_admin.fetch_open_orders,
+                execute_manage_action=order_admin.execute_manage_action,
+            ),
+            run_portfolio_report=portfolio_runner.run_daily_portfolio_report,
+            run_order_report=run_manual_order_report,
+            env_flag=lambda name, default=False: (
+                os.environ.get(name, "").strip().lower() in ENV_TRUE_VALUES
+                if name in os.environ
+                else default
+            ),
+        )
+    )

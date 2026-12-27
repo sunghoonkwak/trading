@@ -3,6 +3,8 @@
 KIS/Toss 자동매매 시스템의 진입점(Entry Point)입니다.
 전체적인 시스템 초기화와 application/infrastructure/interface adapter의
 composition root 역할, 그리고 안정적인 실행을 위한 메인 루프를 관리합니다.
+세부 의존성 조립과 어댑터 배선 헬퍼는 `src/runtime_wiring.py`로 분리되어
+있으며, 이 모듈은 라이프사이클 제어와 기동/종료 오케스트레이션에 집중합니다.
 
 ## Core Logic (핵심 로직)
 
