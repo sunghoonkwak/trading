@@ -1,18 +1,22 @@
 # Portfolio Processing (`src/domain/portfolio/processing.py`)
 
-이 모듈은 포트폴리오 데이터의 순수 처리 로직을 담당합니다.
-KIS thread, Telegram, display alert, 파일 저장 같은 runtime IO에
-의존하지 않습니다.
+Pure portfolio aggregation and valuation helpers with no runtime I/O
+dependencies (no KIS worker, Telegram, display alerts, or file persistence).
 
 ## Responsibilities
 
-- `PortfolioProcessor.merge_holdings`로 계좌별 원천 잔고를 ticker 기준
-  보유/현금 pseudo-ticker 구조로 병합합니다.
-- `PortfolioProcessor.calculate_stats`로 USD/KRW 주식, 현금, 전체 합계와
-  지역/현금 비중을 계산합니다.
+- `PortfolioProcessor.merge_holdings`: merges per-account holdings and cash
+  entries into ticker-keyed holdings and pseudo-ticker cash entries using a
+  consistent per-ticker price (preferring positive `cur_price` with `avg_price`
+  fallback).
+- `PortfolioProcessor.calculate_stats`: computes USD/KRW equity totals, cash
+  totals, total portfolio value, and market/cash ratios while safely handling
+  missing or non-positive exchange rates (`0.0`).
+- `PortfolioProcessor.calculate_equity_totals`, `aggregate_ticker_holdings`,
+  and `calculate_average_prices`: provide reusable equity rollups and average
+  cost/price aggregations consumed by interfaces and quote tracking.
 
 ## Boundary
 
-application portfolio service는 조회 orchestration과 저장/알림을 담당하고,
-이 모듈은 계산 가능한 입력 딕셔너리를 받아 deterministic 결과만
-반환합니다.
+Application portfolio services own retrieval orchestration, persistence, and
+alerts. This module only transforms input mappings deterministically.

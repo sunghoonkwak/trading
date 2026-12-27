@@ -1,8 +1,13 @@
-# Strategy constants
+# Strategy Constants (`src/domain/strategy/constants.py`)
 
-`constants.py` contains domain strategy fallbacks and broker-independent order
-intent values such as `LIMIT` and `LOC`. It also owns RAOEO buy-price safety
-limits and the US/Eastern history date formats used by strategy calculations.
+`constants.py` defines domain strategy fallback thresholds, broker-independent
+order intent values (`LIMIT`, `LOC`), RAOEO allowed rule types
+(`ALLOWED_RAOEO_BUY_TYPES`, `ALLOWED_RAOEO_SELL_TYPES`), RAOEO buy-price safety
+limits (`MAX_BUY_PRICE_RATIO`), and US/Eastern (`TZ_ET`) history date patterns.
 
-Configuration may override thresholds, but should use these constants as its
-explicit fallback values.
+It also provides shared configuration predicates consumed by both runtime
+strategy calculations and `scripts/validate_config.py`:
+
+- `is_rule_disabled(rule)`: interprets boolean and string `disable` values.
+- `target_order_enabled(target, side)` and `target_has_enabled_orders(target)`:
+  evaluate boolean or per-side (`{"buy": ..., "sell": ...}`) `enabled` flags.

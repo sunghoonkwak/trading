@@ -3,6 +3,8 @@
 Pure allocation rules calculate target weights and rebalancing differences from
 in-memory portfolio configuration and current weights.
 
+- `DEFAULT_CASH_STRATEGY` supplies safe fallback thresholds when config omits
+  `cash_strategy`; `extract_weight_groups()` normalizes configured groups.
 - Fear & Greed selects `cash_strategy.min`, `.mid`, or `.max`.
 - Extreme Fear adds the fixed SOXL and TQQQ leverage sleeves.
 - Core scores and satellite ratios determine the remaining stock allocation.
