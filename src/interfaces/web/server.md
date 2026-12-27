@@ -19,12 +19,15 @@ Dashboard JavaScript는 브로커·WebSocket·메모·보유내역에서 온 문
 
 ## Configuration (설정)
 
-아래 엔드포인트는 테스트 편의용 운영 액션이므로 기본적으로 비활성화되어 있습니다. 메모 조회 및 삭제 API는 이 설정의 영향을 받지 않습니다.
+아래 엔드포인트는 테스트 편의용 운영 액션이므로 기본적으로 비활성화되어 있습니다.
+`GET /api/config`가 현재 기능 플래그 상태를 반환하며, 대시보드 UI는 꺼진 기능의
+버튼(수동 실행 버튼, 주문 취소 버튼)을 숨깁니다. 메모 삭제 API(`/api/memos/delete`)는
+거래 런타임 ON 상태에서만 허용되며 텔레그램 메모 저장과 동일한 파일 락을 공유합니다.
 
 | 환경변수 | 기본값 | 활성화 대상 |
 | --- | --- | --- |
 | `WEB_ENABLE_ORDER_CANCEL` | `false` | `POST /api/orders/{order_id}/cancel` |
-| `WEB_ENABLE_MANUAL_REPORT_TRIGGERS` | `false` | `POST /api/trigger/portfolio`, `POST /api/trigger/order` |
+| `WEB_ENABLE_MANUAL_REPORT_TRIGGERS` | `false` | `POST /api/trigger/portfolio`, `POST /api/trigger/order` (실주문 실행) |
 
 임시 테스트가 필요할 때만 Docker 환경변수 값을 `true`로 바꿔 활성화합니다. `true`, `1`, `yes`, `on` 값을 활성화로 인식합니다.
 

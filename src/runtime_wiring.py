@@ -161,7 +161,7 @@ def build_telegram_init_kwargs(
     from domain.portfolio.weights import get_cash_weight
     from infrastructure import market_data, market_signals, order_admin
     from infrastructure import trading_configuration as stock_configuration
-    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.config import ConfigFile, file_lock, load_json, save_json
     from infrastructure.portfolio import refresh_gsheet_cache
     from infrastructure.portfolio.weight_diffs import (
         WeightDiffDependencies,
@@ -207,6 +207,7 @@ def build_telegram_init_kwargs(
             load=lambda: load_json(ConfigFile.MEMO, default={}),
             save=lambda memos: save_json(ConfigFile.MEMO, memos),
             add_alert=display_module.add_alert,
+            lock=lambda: file_lock(ConfigFile.MEMO),
         ),
         "runtime_controller": runtime_controller,
         "credentials_loader": credentials_loader,
@@ -489,7 +490,7 @@ def build_web_app(
     """Compose the FastAPI web dashboard application with explicit dependencies."""
     from application.order_report_service import OrderManagementService
     from infrastructure import order_admin
-    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.config import ConfigFile, file_lock, load_json, save_json
     from infrastructure.runtime_settings import ENV_TRUE_VALUES
     from interfaces.web import WebDependencies, create_web_app
 
@@ -500,6 +501,7 @@ def build_web_app(
             set_broadcast_callback=event_pipe_module.set_web_broadcast_callback,
             load_memos=lambda: load_json(ConfigFile.MEMO, default={}),
             save_memos=lambda memos: save_json(ConfigFile.MEMO, memos),
+            memo_lock=lambda: file_lock(ConfigFile.MEMO),
             portfolio_reader=portfolio_reader,
             order_service=OrderManagementService(
                 sync_open_orders=order_admin.sync_open_orders,

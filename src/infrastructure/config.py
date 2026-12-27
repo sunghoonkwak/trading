@@ -1,13 +1,45 @@
 """File-backed configuration adapter."""
 
+import fcntl
 import json
 import logging
 import os
 import tempfile
+import threading
+from contextlib import contextmanager
 from enum import Enum
-from typing import Any, Dict, Union
+from typing import Any, Dict, Iterator, Union
 
 from infrastructure.runtime_settings import CONFIG_ROOT
+
+_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _get_thread_lock(path: str) -> threading.Lock:
+    normalized = os.path.realpath(path)
+    with _LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(normalized)
+        if lock is None:
+            lock = threading.Lock()
+            _FILE_LOCKS[normalized] = lock
+        return lock
+
+
+@contextmanager
+def file_lock(file_type: "ConfigFile") -> Iterator[None]:
+    """Serialize read-modify-write access to a config file across threads and processes."""
+    path = _get_config_path(file_type)
+    lock_path = os.path.join(os.path.dirname(path), f".{file_type.filename}.lock")
+    thread_lock = _get_thread_lock(path)
+    with thread_lock:
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 class ConfigFile(Enum):

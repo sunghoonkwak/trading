@@ -208,13 +208,14 @@ plane은 계속 실행되므로 원인을 확인하거나 다시 `/system_on`을
 주요 기능:
 
 - `/ws`: 실시간 이벤트 WebSocket
+- `/api/config`: 대시보드 기능 플래그 및 런타임 상태 조회
 - `/api/holdings/{ticker}`: 특정 종목 보유 현황 조회
 - `/api/memos`: 메모 조회
-- `/api/memos/delete`: 메모 삭제
+- `/api/memos/delete`: 메모 삭제 (런타임 ON 및 파일 락 적용)
 - WebSocket `sync_orders`: 미체결 주문 동기화
 - `/api/orders/{order_id}/cancel`: 미체결 주문 취소
 - `/api/trigger/portfolio`: 포트폴리오 리포트 수동 실행
-- `/api/trigger/order`: 전략/주문 리포트 수동 실행
+- `/api/trigger/order`: 전략 실주문 수동 실행 (`run_suite(execute=True)`)
 
 위험도가 있는 제어 API는 기본적으로 꺼져 있습니다.
 

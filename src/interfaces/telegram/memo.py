@@ -6,9 +6,10 @@ Telegram memo transport adapter.
 """
 import html
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, cast
+from typing import Any, Callable, ContextManager, cast
 from zoneinfo import ZoneInfo
 
 from telegram import Message, Update
@@ -22,6 +23,7 @@ class MemoStore:
     load: Callable[[], dict]
     save: Callable[[dict], bool]
     add_alert: Callable[[str], None]
+    lock: Callable[[], ContextManager[Any]] = nullcontext
 
 
 async def _handle_text_message(
@@ -44,12 +46,13 @@ async def _handle_text_message(
     # Format: "hh:mm:ss : message"
     entry = f"{time_str} : {text}"
 
-    # Load, append to date, save
-    messages = store.load()
-    if date_key not in messages:
-        messages[date_key] = []
-    messages[date_key].append(entry)
-    store.save(messages)
+    # Load, append to date, save under shared memo file lock
+    with store.lock():
+        messages = store.load()
+        if date_key not in messages:
+            messages[date_key] = []
+        messages[date_key].append(entry)
+        store.save(messages)
 
     # Calculate today count and weekly total
     today_count = len(messages.get(date_key, []))

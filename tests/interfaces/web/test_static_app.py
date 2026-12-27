@@ -10,6 +10,15 @@ APP_JS = (
 )
 
 
+INDEX_HTML = (
+    Path(__file__).resolve().parents[3]
+    / "src"
+    / "interfaces"
+    / "web"
+    / "index.html"
+)
+
+
 def test_dashboard_does_not_build_inline_event_handlers_from_data():
     source = APP_JS.read_text(encoding="utf-8")
 
@@ -36,3 +45,18 @@ def test_quotes_panel_updates_rows_in_place_without_innerhtml_teardown():
     assert "elements.quotesPanel.innerHTML" not in source
     assert "let tickerOrder = [];" in source
     assert "DIREXION SEMICONDUCTOR DAILY 3X" not in source
+
+
+def test_dashboard_hides_flagged_controls_by_default_and_clarifies_live_orders():
+    html_source = INDEX_HTML.read_text(encoding="utf-8")
+    js_source = APP_JS.read_text(encoding="utf-8")
+
+    assert 'id="btn-trigger-portfolio"' in html_source
+    assert 'id="btn-trigger-order"' in html_source
+    assert "Order Report" not in html_source
+    assert "Execute Orders" in html_source
+    assert "triggerReport(" not in html_source
+    assert "fetch('/api/config')" in js_source
+    assert "order.state === 'PLACED' && webFeatures.order_cancel" in js_source
+    assert "Execute LIVE strategy orders now?" in js_source
+    assert "typeof data.error === 'string'" in js_source

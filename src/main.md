@@ -68,8 +68,8 @@ Web dashboard process는 한 번 시작되면 컨테이너 생존 동안 유지�
 trading runtime이 OFF이면 외부 API나 주문/스케줄 실행으로 이어지는 web
 요청은 차단됩니다. 차단 대상은 WebSocket `sync_orders`,
 `/api/orders/{order_id}/cancel`, `/api/trigger/portfolio`,
-`/api/trigger/order`, `/api/holdings/{ticker}`입니다. 정적 페이지와 메모
-조회/삭제는 runtime OFF 상태에서도 허용됩니다.
+`/api/trigger/order`, `/api/holdings/{ticker}`, `/api/memos/delete`입니다.
+정적 페이지, `/api/config`, 메모 조회는 runtime OFF 상태에서도 허용됩니다.
 
 ### `TradingSystem.initialize_kis`
 KIS worker thread를 시작하고, 설정에 따라 REST 인증을 수행한 뒤 WebSocket

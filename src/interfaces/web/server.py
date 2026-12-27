@@ -1,16 +1,17 @@
 """
 Web interface adapter for the trading event viewer.
-Only provides WebSocket for real-time event streaming, no REST API control.
+Provides WebSocket event streaming, read-only dashboard APIs, and
+runtime-/feature-flag-guarded control endpoints.
 """
 import asyncio
 import json
 import logging
 import os
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Optional, Set
+from typing import Any, Callable, ContextManager, Optional, Set
 
 import uvicorn
 from fastapi import APIRouter, BackgroundTasks, FastAPI, WebSocket, WebSocketDisconnect
@@ -39,6 +40,7 @@ class WebDependencies:
     get_quotes_state: Callable[[], dict[str, Any]] = (
         lambda: {"tickers": [], "snapshots": []}
     )
+    memo_lock: Callable[[], ContextManager[Any]] = nullcontext
 
 
 @dataclass
@@ -223,6 +225,16 @@ async def get_index():
     return {"error": "index.html not found"}
 
 
+@router.get("/api/config")
+async def get_web_config():
+    """Return client-visible feature flags and runtime availability."""
+    return {
+        "manual_report_triggers": _env_flag("WEB_ENABLE_MANUAL_REPORT_TRIGGERS"),
+        "order_cancel": _env_flag("WEB_ENABLE_ORDER_CANCEL"),
+        "runtime_running": _is_runtime_running(),
+    }
+
+
 @router.get("/api/memos")
 async def get_memos():
     """Fetch all memos from memo.json."""
@@ -245,23 +257,31 @@ async def get_quotes():
 
 @router.post("/api/memos/delete")
 async def delete_memo(request: MemoDeleteRequest):
-    """Delete a specific memo."""
+    """Delete a specific memo while runtime is ON under a shared file lock."""
+    if not _is_runtime_running():
+        logging.info("[WebServer] Ignoring memo delete because trading runtime is OFF")
+        return _runtime_off_response()
+
+    deps = _require_dependencies()
     try:
-        messages = _require_dependencies().load_memos()
+        with deps.memo_lock():
+            messages = deps.load_memos()
 
-        date_key = request.date
-        target_text = request.text
+            date_key = request.date
+            target_text = request.text
 
-        if date_key in messages:
-            # Filter out the exact message
-            original_len = len(messages[date_key])
-            messages[date_key] = [msg for msg in messages[date_key] if msg != target_text]
+            if date_key in messages:
+                # Filter out the exact message
+                original_len = len(messages[date_key])
+                messages[date_key] = [
+                    msg for msg in messages[date_key] if msg != target_text
+                ]
 
-            if len(messages[date_key]) < original_len:
-                if not messages[date_key]:  # Remove date key if empty
-                    del messages[date_key]
-                _require_dependencies().save_memos(messages)
-                return {"success": True, "message": "Memo deleted"}
+                if len(messages[date_key]) < original_len:
+                    if not messages[date_key]:  # Remove date key if empty
+                        del messages[date_key]
+                    deps.save_memos(messages)
+                    return {"success": True, "message": "Memo deleted"}
 
         return {"success": False, "error": "Memo not found"}
 
@@ -370,7 +390,7 @@ async def trigger_portfolio_report(background_tasks: BackgroundTasks):
 
 @router.post("/api/trigger/order")
 async def trigger_order_report(background_tasks: BackgroundTasks):
-    """Trigger daily order report manually."""
+    """Manually trigger live strategy order execution (run_suite(execute=True))."""
     if not _env_flag("WEB_ENABLE_MANUAL_REPORT_TRIGGERS"):
         return {"success": False, "error": "Manual report trigger endpoint is disabled"}
 
@@ -381,7 +401,7 @@ async def trigger_order_report(background_tasks: BackgroundTasks):
     try:
         # Run in background to not block response
         background_tasks.add_task(_require_dependencies().run_order_report)
-        return {"success": True, "message": "Order report triggered"}
+        return {"success": True, "message": "Live strategy order execution triggered"}
     except Exception as e:
         logging.error(f"[WebServer] Trigger order error: {e}")
         return {"success": False, "error": str(e)}

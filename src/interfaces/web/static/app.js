@@ -1,6 +1,6 @@
 /**
- * Trading Event Viewer - Simplified Client JavaScript
- * WebSocket connection and UI update only (no control logic)
+ * Trading Event Viewer - Client JavaScript
+ * WebSocket event streaming and feature-flag-gated dashboard controls
  */
 
 // State
@@ -25,9 +25,16 @@ let quoteListContainer = null;
 let tickerOrder = [];
 const tickerNames = {};
 
-// Cancel modal state
+// Cancel & action confirmation modal state
 let pendingCancelOrderId = null;
 let pendingCancelTicker = null;
+let pendingActionCallback = null;
+
+// Server-declared feature flags (fail-closed defaults)
+const webFeatures = {
+    manual_report_triggers: false,
+    order_cancel: false,
+};
 
 // DOM Elements
 const elements = {
@@ -42,7 +49,9 @@ const elements = {
     logCount: null,
     btnAutoScroll: null,
     mktToggle: null,
-    memosPanel: null, // New
+    memosPanel: null,
+    btnTriggerPortfolio: null,
+    btnTriggerOrder: null,
 };
 
 // Initialize on DOM load
@@ -50,11 +59,14 @@ document.addEventListener('DOMContentLoaded', () => {
     initElements();
     initMktToggle();
     initOrdersAutoToggle();
+    initTriggerButtons();
+    initActionConfirmModal();
     initTickerLinkHandler();
     initQuotesPanel(); // Initial draw for placeholders
+    fetchWebConfig();
     connectWebSocket();
     fetchQuotesState();
-    fetchMemos(); // New
+    fetchMemos();
 
     // Auto-refresh orders every 30 seconds
     setInterval(() => {
@@ -77,7 +89,100 @@ function initElements() {
     elements.logCount = document.getElementById('log-count');
     elements.btnAutoScroll = document.getElementById('btn-auto-scroll');
     elements.mktToggle = document.getElementById('mkt-toggle');
-    elements.memosPanel = document.getElementById('memos-panel'); // New
+    elements.memosPanel = document.getElementById('memos-panel');
+    elements.btnTriggerPortfolio = document.getElementById('btn-trigger-portfolio');
+    elements.btnTriggerOrder = document.getElementById('btn-trigger-order');
+}
+
+function applyWebFeatures() {
+    const showTriggers = Boolean(webFeatures.manual_report_triggers);
+    if (elements.btnTriggerPortfolio) {
+        elements.btnTriggerPortfolio.hidden = !showTriggers;
+    }
+    if (elements.btnTriggerOrder) {
+        elements.btnTriggerOrder.hidden = !showTriggers;
+    }
+    updateOrdersPanel();
+}
+
+async function fetchWebConfig() {
+    try {
+        const response = await fetch('/api/config');
+        if (!response.ok) return;
+        const payload = await response.json();
+        webFeatures.manual_report_triggers = Boolean(payload?.manual_report_triggers);
+        webFeatures.order_cancel = Boolean(payload?.order_cancel);
+        applyWebFeatures();
+    } catch (e) {
+        console.debug('Failed to fetch web feature flags:', e);
+    }
+}
+
+function initTriggerButtons() {
+    if (elements.btnTriggerPortfolio) {
+        elements.btnTriggerPortfolio.addEventListener('click', () => {
+            requestTrigger('portfolio');
+        });
+    }
+    if (elements.btnTriggerOrder) {
+        elements.btnTriggerOrder.addEventListener('click', () => {
+            requestTrigger('order');
+        });
+    }
+}
+
+function initActionConfirmModal() {
+    const yesBtn = document.getElementById('action-confirm-yes');
+    const noBtn = document.getElementById('action-confirm-no');
+    if (yesBtn) {
+        yesBtn.addEventListener('click', async () => {
+            const callback = pendingActionCallback;
+            closeActionConfirmModal();
+            if (callback) {
+                await callback();
+            }
+        });
+    }
+    if (noBtn) {
+        noBtn.addEventListener('click', closeActionConfirmModal);
+    }
+}
+
+function showActionConfirm(message, onConfirm) {
+    const modal = document.getElementById('action-confirm-modal');
+    const msgEl = document.getElementById('action-confirm-message');
+    pendingActionCallback = onConfirm;
+    if (msgEl) msgEl.textContent = message;
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeActionConfirmModal() {
+    pendingActionCallback = null;
+    const modal = document.getElementById('action-confirm-modal');
+    if (modal) modal.classList.add('hidden');
+}
+
+function requestTrigger(type) {
+    const promptText = type === 'order'
+        ? 'Execute LIVE strategy orders now? This submits real broker orders (not a dry-run report).'
+        : 'Run daily portfolio report now?';
+    showActionConfirm(promptText, () => executeTrigger(type));
+}
+
+async function executeTrigger(type) {
+    try {
+        const response = await fetch(`/api/trigger/${encodeURIComponent(type)}`, {
+            method: 'POST',
+        });
+        const result = await response.json();
+        if (result.success) {
+            addLog(result.message || `Triggered ${type}`, 'success');
+        } else {
+            addLog(`Trigger failed: ${result.error || 'Unknown error'}`, 'error');
+        }
+    } catch (e) {
+        addLog(`Trigger request failed: ${e.message}`, 'error');
+    }
 }
 
 function initMktToggle() {
@@ -325,7 +430,7 @@ function updateOrdersPanel() {
             );
 
             const state = createTextSpan(order.state, '', 'margin-left:auto;color:var(--text-dim)');
-            if (order.state === 'PLACED') {
+            if (order.state === 'PLACED' && webFeatures.order_cancel) {
                 const cancelLink = document.createElement('button');
                 cancelLink.className = 'cancel-link';
                 cancelLink.type = 'button';
@@ -822,8 +927,16 @@ async function loadHoldingsData(ticker) {
         const response = await fetch(`/api/holdings/${encodeURIComponent(ticker)}`);
         const data = await response.json();
 
-        if (data.error || !data.found) {
-            container.innerHTML = '<div class="empty-state">No holdings found for this asset.</div>';
+        if (data.error) {
+            const errEl = document.createElement('div');
+            errEl.className = 'empty-state';
+            errEl.textContent = `Holdings unavailable: ${data.error}`;
+            container.replaceChildren(errEl);
+            return;
+        }
+
+        if (!data.found) {
+            renderEmptyState(container, 'No holdings found for this asset.');
             return;
         }
 
@@ -901,12 +1014,14 @@ function createCard(label, value) {
 }
 
 function formatPrice(val, currency) {
-    // Simple formatter, can be improved based on currency properties
     if (typeof val !== 'number') return val;
+    const code = currency || 'USD';
+    const digits = code === 'KRW' ? 0 : 2;
     return val.toLocaleString('en-US', {
         style: 'currency',
-        currency: currency || 'USD',
-        minimumFractionDigits: 2
+        currency: code,
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
     });
 }
 
@@ -968,12 +1083,16 @@ async function confirmCancel() {
 document.addEventListener('click', (e) => {
     const tickerModal = document.getElementById('ticker-modal');
     const cancelModal = document.getElementById('cancel-confirm-modal');
+    const actionModal = document.getElementById('action-confirm-modal');
 
     if (e.target === tickerModal) {
         closeTickerModal();
     }
     if (e.target === cancelModal) {
         closeCancelModal();
+    }
+    if (e.target === actionModal) {
+        closeActionConfirmModal();
     }
 });
 
@@ -982,14 +1101,24 @@ document.addEventListener('click', (e) => {
 
 async function fetchMemos() {
     if (!elements.memosPanel) return;
-    elements.memosPanel.innerHTML = '<div class="empty-state">Loading...</div>';
+    renderEmptyState(elements.memosPanel, 'Loading...');
 
     try {
         const response = await fetch('/api/memos');
         const data = await response.json();
+        if (!response.ok || (data && typeof data.error === 'string')) {
+            const errEl = document.createElement('div');
+            errEl.className = 'log-entry error';
+            errEl.textContent = `Error: ${data?.error || response.statusText}`;
+            elements.memosPanel.replaceChildren(errEl);
+            return;
+        }
         renderMemos(data);
     } catch (e) {
-        elements.memosPanel.innerHTML = `<div class="log-entry error">Error: ${escapeHtml(e.message)}</div>`;
+        const errEl = document.createElement('div');
+        errEl.className = 'log-entry error';
+        errEl.textContent = `Error: ${e.message}`;
+        elements.memosPanel.replaceChildren(errEl);
     }
 }
 
@@ -1090,21 +1219,21 @@ async function copyMemoToClipboard(text) {
 }
 
 async function deleteMemo(date, text) {
-    if (!confirm('Delete this memo?')) return;
-
-    try {
-        const response = await fetch('/api/memos/delete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ date, text })
-        });
-        const result = await response.json();
-        if (result.success) {
-            fetchMemos(); // Refresh list
-        } else {
-            alert('Failed to delete: ' + (result.error || 'Unknown error'));
+    showActionConfirm('Delete this memo?', async () => {
+        try {
+            const response = await fetch('/api/memos/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ date, text })
+            });
+            const result = await response.json();
+            if (result.success) {
+                fetchMemos(); // Refresh list
+            } else {
+                addLog(`Failed to delete memo: ${result.error || 'Unknown error'}`, 'error');
+            }
+        } catch (e) {
+            addLog(`Memo delete error: ${e.message}`, 'error');
         }
-    } catch (e) {
-        alert('Error: ' + e.message);
-    }
+    });
 }

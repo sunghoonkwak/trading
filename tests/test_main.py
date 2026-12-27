@@ -529,6 +529,81 @@ def test_web_holdings_lookup_is_blocked_when_runtime_is_off(monkeypatch):
     }
 
 
+def test_web_memo_delete_requires_runtime_on_and_acquires_lock(monkeypatch):
+    from contextlib import contextmanager
+
+    memos = {"2026-07-15": ["10:00:00 : keep", "10:01:00 : drop"]}
+    lock_events = []
+    running = {"value": False}
+
+    @contextmanager
+    def fake_lock():
+        lock_events.append("enter")
+        try:
+            yield
+        finally:
+            lock_events.append("exit")
+
+    app = web_server.create_web_app(
+        web_server.WebDependencies(
+            runtime_is_running=lambda: running["value"],
+            set_broadcast_callback=lambda _callback: None,
+            load_memos=lambda: {k: list(v) for k, v in memos.items()},
+            save_memos=lambda updated: memos.clear() or memos.update(updated) or True,
+            portfolio_reader=SimpleNamespace(get_portfolio_data=lambda: {}),
+            order_service=OrderManagementService(
+                sync_open_orders=lambda: True,
+                fetch_open_orders=lambda: (pd.DataFrame(), 0, 0, 0),
+                execute_manage_action=lambda *_args: (pd.DataFrame(), None),
+            ),
+            run_portfolio_report=lambda _reader: None,
+            run_order_report=lambda: None,
+            env_flag=lambda _name, default=False: default,
+            memo_lock=fake_lock,
+        )
+    )
+
+    with web_server.bind_web_runtime(app):
+        req = web_server.MemoDeleteRequest(date="2026-07-15", text="10:01:00 : drop")
+        blocked = asyncio.run(web_server.delete_memo(req))
+        assert blocked == {"success": False, "error": "Trading runtime is OFF"}
+        assert lock_events == []
+
+        running["value"] = True
+        allowed = asyncio.run(web_server.delete_memo(req))
+        assert allowed == {"success": True, "message": "Memo deleted"}
+        assert lock_events == ["enter", "exit"]
+        assert memos == {"2026-07-15": ["10:00:00 : keep"]}
+
+
+def test_web_config_and_order_trigger_response_reflect_flags_and_live_execution(
+    monkeypatch,
+):
+    monkeypatch.delenv("WEB_ENABLE_MANUAL_REPORT_TRIGGERS", raising=False)
+    monkeypatch.delenv("WEB_ENABLE_ORDER_CANCEL", raising=False)
+    config_off = asyncio.run(web_server.get_web_config())
+    assert config_off == {
+        "manual_report_triggers": False,
+        "order_cancel": False,
+        "runtime_running": True,
+    }
+
+    monkeypatch.setenv("WEB_ENABLE_MANUAL_REPORT_TRIGGERS", "true")
+    monkeypatch.setenv("WEB_ENABLE_ORDER_CANCEL", "true")
+    config_on = asyncio.run(web_server.get_web_config())
+    assert config_on == {
+        "manual_report_triggers": True,
+        "order_cancel": True,
+        "runtime_running": True,
+    }
+
+    background_tasks = BackgroundTasks()
+    result = asyncio.run(web_server.trigger_order_report(background_tasks))
+    assert result["success"] is True
+    assert "Live strategy order execution" in result["message"]
+    assert len(background_tasks.tasks) == 1
+
+
 import importlib.util
 import sys
 import types
