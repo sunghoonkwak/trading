@@ -9,8 +9,8 @@ import concrete KIS, Toss, application service, or interface modules.
 - `PortfolioSource` supplies normalized raw portfolio data.
 - `SerializedKisOperations` performs one read-only KIS operation with timeout
   and correlation metadata.
-- `PortfolioReader`, `MarketPriceReader`, and `OpenOrderReader` are read ports
-  consumed by interfaces.
+- `PortfolioReader`, `PortfolioHistoryStore`, `MarketPriceReader`, and
+  `OpenOrderReader` are ports consumed by interfaces.
 - `StrategyOrderExecutor` and `OrderControlService` define order execution and
   explicit order-control operations.
 - `OperationResult` represents a value, redacted error, correlation ID, or

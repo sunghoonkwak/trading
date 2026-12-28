@@ -548,6 +548,7 @@ def configure_kis_runtime_adapters(
 def build_portfolio_runner(*, config_root: str) -> Any:
     """Compose the daily portfolio report runner shared by scheduler and web UI."""
     from infrastructure import market_signals
+    from infrastructure.portfolio.history_store import FilePortfolioHistoryStore
     from infrastructure.runtime_settings import DEFAULT_USD_KRW_EXCHANGE_RATE
     from interfaces.scheduler.portfolio_runner import (
         SchedulerPortfolioRunner,
@@ -559,7 +560,9 @@ def build_portfolio_runner(*, config_root: str) -> Any:
     return SchedulerPortfolioRunner(
         send_notification,
         SchedulerReportDependencies(
-            history_dir=os.path.join(config_root, "portfolio_history"),
+            history_store=FilePortfolioHistoryStore(
+                os.path.join(config_root, "portfolio_history")
+            ),
             default_exchange_rate=DEFAULT_USD_KRW_EXCHANGE_RATE,
             get_fear_and_greed=market_signals.get_fear_and_greed,
         ),

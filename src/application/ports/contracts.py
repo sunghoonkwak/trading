@@ -41,6 +41,34 @@ class PortfolioReader(Protocol):
         """Return the established processed portfolio result."""
 
 
+class PortfolioHistoryStore(Protocol):
+    """Persist and read daily portfolio snapshots and archived reports."""
+
+    def ensure_dir(self) -> None:
+        """Ensure the backing history directory exists."""
+
+    def list_snapshot_files(self) -> list[str]:
+        """Return sorted snapshot identifiers/paths."""
+
+    def snapshot_path(self, date_str: str) -> str:
+        """Return the storage path for a YYYYMMDD portfolio snapshot."""
+
+    def snapshot_exists(self, path: str) -> bool:
+        """Return True when a snapshot exists at path."""
+
+    def load_snapshot(self, path: str) -> dict[str, Any] | None:
+        """Load one portfolio snapshot dictionary or return None."""
+
+    def save_snapshot(self, path: str, data: dict[str, Any]) -> None:
+        """Persist one portfolio snapshot dictionary."""
+
+    def save_report(self, date_str: str, content: str) -> str:
+        """Persist one formatted daily report archive."""
+
+    def extract_date(self, snapshot_path: str) -> str | None:
+        """Extract YYYYMMDD date from a snapshot path when present."""
+
+
 class StrategyOrderExecutor(Protocol):
     """Execute one domain order through the configured broker adapter."""
 

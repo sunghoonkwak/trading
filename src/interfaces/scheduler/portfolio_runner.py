@@ -1,206 +1,88 @@
 # -*- coding: utf-8 -*-
 """
-Portfolio Report Service
-Handles daily portfolio summary and reporting logic (typically for 7 AM).
+Portfolio Report Scheduler Adapter
+Handles daily portfolio summary scheduling and report formatting (typically 7 AM).
 """
-import glob
-import json
 import logging
-import os
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any, Optional
 
-from application.ports import PortfolioReader
-from domain.portfolio.processing import PortfolioProcessor
+from application.ports import PortfolioHistoryStore, PortfolioReader
+from domain.portfolio.performance import (
+    COMPARISON_PERIODS,
+    PerformanceComparison,
+    calculate_diff,
+    compute_performance_comparison,
+)
 
-REPORTS_DIR = os.path.join(os.path.expanduser("~"), "KIS_config", "portfolio_history")
 
 @dataclass(frozen=True)
 class SchedulerReportDependencies:
-    history_dir: str
+    history_store: PortfolioHistoryStore
     default_exchange_rate: float
     get_fear_and_greed: Callable[[], float]
 
 
-def load_historical_data(history_dir: str, target_date: str) -> Optional[dict]:
-    """Load portfolio data for a specific date (YYYYMMDD)."""
-    file_path = os.path.join(history_dir, f"portfolio_{target_date}.json")
-    if os.path.exists(file_path):
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception as e:
-            logging.error(f"[Scheduler] Failed to load history {file_path}: {e}")
-    return None
+def format_performance_comparison(comparison: PerformanceComparison) -> str:
+    """Format multi-period equity deltas and top movers into Telegram HTML."""
+    if not comparison.periods and not comparison.top_movers:
+        return ""
 
+    lines = ["", "📊 <b>Performance Insight</b>"]
 
-def get_sorted_history_files(history_dir: str) -> list[str]:
-    """Return sorted list of portfolio history file paths."""
-    pattern = os.path.join(history_dir, "portfolio_*.json")
-    files = glob.glob(pattern)
-    files.sort()  # Sort by filename (date)
-    return files
+    for period in comparison.periods:
+        emoji_krw = "🔺" if period.pct_krw > 0 else "🔻" if period.pct_krw < 0 else "➖"
+        emoji_usd = "🔺" if period.pct_usd > 0 else "🔻" if period.pct_usd < 0 else "➖"
 
+        str_krw_diff = f"{period.diff_krw / 1000:+,.0f} k"
+        str_krw_pct = f"{period.pct_krw:+.2f}%"
+        str_usd_diff = f"{period.diff_usd:+,.0f}"
+        str_usd_pct = f"{period.pct_usd:+.2f}%"
 
-def calculate_diff(current: float, previous: float) -> tuple[float, float]:
-    """Calculate value difference and percentage change."""
-    if previous == 0:
-        return 0.0, 0.0
-    diff = current - previous
-    pct = (diff / previous) * 100
-    return diff, pct
+        line_krw = f"🇰🇷 {emoji_krw} {str_krw_diff:>10}, {str_krw_pct:>7}"
+        line_usd = f"🇺🇸 {emoji_usd} {str_usd_diff:>10}, {str_usd_pct:>7}"
+        lines.append(f"<b>📅 {period.label}</b>\n<code>{line_krw}\n{line_usd}</code>")
+
+    if comparison.top_movers:
+        lines.append("")
+        lines.append("🚀 <b>Top Movers</b>")
+        for mover in comparison.top_movers:
+            icon = "🔥" if mover.change_pct > 0 else "💧"
+            lines.append(f"{icon} <b>{mover.name}</b>: {mover.change_pct:+.1f}%")
+
+    return "\n".join(lines)
 
 
 def get_comparison_stats(
-    current_data: dict,
+    current_data: dict[str, Any],
     history_files: list[str],
     current_file_path: str,
     default_exchange_rate: float,
+    *,
+    load_snapshot: Callable[[str], Optional[dict[str, Any]]],
 ) -> str:
-    """
-    Generate comparison statistics text.
-
-    Args:
-        current_data: Current portfolio data
-        history_files: Sorted list of all history files (including potentially the current one if saved)
-        current_file_path: Path of the current file to exclude from "past" list if present
-
-    Returns:
-        Formatted comparison string
-    """
-    # Filter out current file from history to find actual past files
-    past_files = [f for f in history_files if f != current_file_path]
-
+    """Build formatted performance comparison text against stored snapshots."""
+    past_files = [path for path in history_files if path != current_file_path]
     if not past_files:
         return ""
 
-    comparison_lines = ["", "📊 <b>Performance Insight</b>"]
-
-    # Compare against the most recent daily, weekly, and monthly history points.
-    targets = [
-        ("1 Day", -1),
-        ("1 Week", -5),
-        ("1 Month", -20)
-    ]
-
-    # Read the current raw holdings and cash snapshots.
-    curr_holdings = current_data.get('holdings', [])
-    # Saved history files can be raw or processed, so calculate totals from the
-    # richest available fields and fall back to holdings plus cash.
-
-    def get_total_equity(data: dict) -> float:
-        """Calculate Total Equity in KRW"""
-        total_krw, _ = PortfolioProcessor.calculate_equity_totals(
-            data,
-            default_exchange_rate=default_exchange_rate,
-        )
-        return total_krw
-
-    def get_total_equity_usd(data: dict) -> float:
-        """Calculate Total Equity in USD"""
-        _, total_usd = PortfolioProcessor.calculate_equity_totals(
-            data,
-            default_exchange_rate=default_exchange_rate,
-        )
-        return total_usd
-
-    current_total_krw = get_total_equity(current_data)
-    current_total_usd = get_total_equity_usd(current_data)
-
-    for label, idx in targets:
+    period_snapshots: list[tuple[str, dict[str, Any]]] = []
+    for label, idx in COMPARISON_PERIODS:
         if abs(idx) <= len(past_files):
-            target_file = past_files[idx]
-            try:
-                with open(target_file, 'r', encoding='utf-8') as f:
-                    past_data = json.load(f)
+            past_data = load_snapshot(past_files[idx])
+            if past_data is not None:
+                period_snapshots.append((label, past_data))
 
-                past_total_krw = get_total_equity(past_data)
-                past_total_usd = get_total_equity_usd(past_data)
-
-                # Calculate KRW stats
-                diff_krw, pct_krw = calculate_diff(current_total_krw, past_total_krw)
-                emoji_krw = "🔺" if pct_krw > 0 else "🔻" if pct_krw < 0 else "➖"
-
-                # Calculate USD stats
-                diff_usd, pct_usd = calculate_diff(current_total_usd, past_total_usd)
-                emoji_usd = "🔺" if pct_usd > 0 else "🔻" if pct_usd < 0 else "➖"
-
-                # Format Option: Simplified (Change Only)
-                # <b>📅 1 Day</b>
-                # <code>
-                # 🇰🇷 🔺  +1,234 k,  +1.20%
-                # 🇺🇸 🔺    +123,  +1.00%
-                # </code>
-
-                # KRW Diff: 1k unit (space added as requested: "+8,970 k")
-                str_krw_diff = f"{diff_krw/1000:+,.0f} k"
-                str_krw_pct = f"{pct_krw:+.2f}%"
-
-                # USD Diff: Standard
-                str_usd_diff = f"{diff_usd:+,.0f}"
-                str_usd_pct = f"{pct_usd:+.2f}%"
-
-                # Construct aligned lines
-                # Padding:
-                # Emoji: fixed
-                # Diff: ~10 chars
-                # Pct: ~7 chars
-
-                line_krw = f"🇰🇷 {emoji_krw} {str_krw_diff:>10}, {str_krw_pct:>7}"
-                line_usd = f"🇺🇸 {emoji_usd} {str_usd_diff:>10}, {str_usd_pct:>7}"
-
-                line_header = f"<b>📅 {label}</b>"
-
-                comparison_lines.append(f"{line_header}\n<code>{line_krw}\n{line_usd}</code>")
-            except Exception as e:
-                logging.warning(f"Error comparing {label}: {e}")
-
-    # Top Movers (vs Yesterday only)
-    if past_files:
-        try:
-            last_file = past_files[-1]
-            with open(last_file, 'r', encoding='utf-8') as f:
-                yesterday_data = json.load(f)
-
-            # Build price map
-            y_prices = {h['ticker']: h.get('cur_price', 0) for h in yesterday_data.get('holdings', [])}
-
-            # Deduplicate current holdings by ticker
-            # Use a dictionary to track unique tickers.
-            # If a ticker appears multiple times, we just take the first one found
-            # (assuming cur_price is same for same ticker).
-            unique_holdings = {}
-            for h in curr_holdings:
-                ticker = h['ticker']
-                if ticker not in unique_holdings:
-                    unique_holdings[ticker] = h
-
-            movers = []
-            for ticker, h in unique_holdings.items():
-                cur_p = h.get('cur_price', 0)
-                old_p = y_prices.get(ticker, 0)
-
-                if old_p > 0:
-                    chg_pct = ((cur_p - old_p) / old_p) * 100
-                    movers.append((ticker, chg_pct, h.get('name', ticker)))
-
-            # Sort by abs change
-            movers.sort(key=lambda x: abs(x[1]), reverse=True)
-
-            if movers:
-                comparison_lines.append("")
-                comparison_lines.append("🚀 <b>Top Movers</b>")
-                for _ticker, pct, name in movers[:3]: # Top 3
-                     icon = "🔥" if pct > 0 else "💧"
-                     comparison_lines.append(f"{icon} <b>{name}</b>: {pct:+.1f}%")
-
-        except Exception as e:
-            logging.warning(f"Error calculating movers: {e}")
-
-    return "\n".join(comparison_lines)
+    yesterday_data = load_snapshot(past_files[-1])
+    comparison = compute_performance_comparison(
+        current_data,
+        period_snapshots,
+        yesterday_data,
+        default_exchange_rate=default_exchange_rate,
+    )
+    return format_performance_comparison(comparison)
 
 
 class SchedulerPortfolioRunner:
@@ -215,7 +97,7 @@ class SchedulerPortfolioRunner:
         self._notify = notify
         self._dependencies = dependencies
         self._format_portfolio_summary = format_portfolio_summary
-        os.makedirs(dependencies.history_dir, exist_ok=True)
+        dependencies.history_store.ensure_dir()
 
     def run_daily_portfolio_report(self, portfolio_reader: PortfolioReader) -> None:
         run_daily_portfolio_report(
@@ -239,109 +121,97 @@ def run_daily_portfolio_report(
     - Sun: Skip.
     """
     now = datetime.now()
-    weekday = now.weekday() # Mon=0, Sun=6
+    weekday = now.weekday()  # Mon=0, Sun=6
 
-    # Skip Sunday (6) completely
     if weekday == 6:
         logging.info("[Scheduler] Sunday - Skipping daily job.")
         return
 
     logging.info(f"[Scheduler] Starting daily job. Weekday: {weekday}")
+    store = dependencies.history_store
 
     portfolio_data = None
     current_file_path = None
 
-    # Monday (0): Load most recent saved file (Friday's data) for week-start review
-    # No new data fetch, just resend Friday's report
     if weekday == 0:
-        history_files = get_sorted_history_files(dependencies.history_dir)
+        history_files = store.list_snapshot_files()
         if history_files:
-            # Load the most recent file (should be Friday's data)
             latest_file = history_files[-1]
-            try:
-                with open(latest_file, 'r', encoding='utf-8') as f:
-                    portfolio_data = json.load(f)
-                current_file_path = latest_file
-                logging.info(f"[Scheduler] Monday - Loaded Friday's data from {latest_file}")
-            except Exception as e:
-                logging.error(f"[Scheduler] Failed to load Friday's data: {e}")
+            portfolio_data = store.load_snapshot(latest_file)
+            if portfolio_data is None:
                 notify("⚠️ Monday report failed: Could not load Friday's data")
                 return
+            current_file_path = latest_file
+            logging.info(f"[Scheduler] Monday - Loaded Friday's data from {latest_file}")
         else:
             logging.warning("[Scheduler] Monday - No history files found")
             notify("⚠️ Monday report: No historical data available")
             return
     else:
-        # Tue(1) ~ Sat(5): Fetch new data and save
-        # For file naming, 7AM today = "Yesterday's Close"
         yesterday = now - timedelta(days=1)
         date_str = yesterday.strftime("%Y%m%d")
-        current_file_path = os.path.join(dependencies.history_dir, f"portfolio_{date_str}.json")
+        current_file_path = store.snapshot_path(date_str)
 
-        # Check if file already exists (avoid duplicate fetch on manual trigger)
-        if os.path.exists(current_file_path):
-            try:
-                with open(current_file_path, 'r', encoding='utf-8') as f:
-                    portfolio_data = json.load(f)
-                logging.info(f"[Scheduler] Loaded existing portfolio data from {current_file_path}")
-            except Exception as e:
-                logging.error(f"[Scheduler] Failed to load existing file: {e}")
-                portfolio_data = None
+        if store.snapshot_exists(current_file_path):
+            portfolio_data = store.load_snapshot(current_file_path)
+            if portfolio_data is not None:
+                logging.info(
+                    f"[Scheduler] Loaded existing portfolio data from {current_file_path}"
+                )
 
         if portfolio_data is None:
             try:
-                # Use rich data service for both saving and display
                 portfolio_data = portfolio_reader.get_portfolio_data()
-            except Exception as e:
-                if "Timeout" in str(e):
-                    error_msg = f"⚠️ [네트워크 타임아웃] KIS API 무응답 (Portfolio Data): {e}"
+            except Exception as exc:
+                if "Timeout" in str(exc):
+                    error_msg = f"⚠️ [네트워크 타임아웃] KIS API 무응답 (Portfolio Data): {exc}"
                 else:
-                    error_msg = f"[Scheduler] Failed to get portfolio: {e}"
+                    error_msg = f"[Scheduler] Failed to get portfolio: {exc}"
                 logging.error(error_msg)
                 notify(error_msg)
                 return
 
-            # Save data (Tue-Sat)
             try:
-                with open(current_file_path, 'w', encoding='utf-8') as f:
-                    json.dump(portfolio_data, f, ensure_ascii=False, indent=2)
+                store.save_snapshot(current_file_path, portfolio_data)
                 logging.info(f"[Scheduler] Saved portfolio data to {current_file_path}")
-            except Exception as e:
-                logging.error(f"[Scheduler] Failed to save file: {e}")
+            except Exception as exc:
+                logging.error(f"[Scheduler] Failed to save file: {exc}")
 
-    # Send the portfolio report once data and the history file path are ready.
-    if portfolio_data:
+    if portfolio_data and current_file_path:
         try:
-            # Generate Message
             summary_text = format_portfolio_summary(
                 portfolio_data, dependencies.get_fear_and_greed
             )
 
-            # Generate History Comparison
-            history_files = get_sorted_history_files(dependencies.history_dir)
+            history_files = store.list_snapshot_files()
             comparison_text = get_comparison_stats(
                 portfolio_data,
                 history_files,
                 current_file_path,
                 dependencies.default_exchange_rate,
+                load_snapshot=store.load_snapshot,
             )
 
             final_message = f"{summary_text}\n{comparison_text}"
+            date_str = (
+                store.extract_date(current_file_path)
+                or datetime.now().strftime("%Y%m%d")
+            )
+            store.save_report(date_str, final_message)
 
-            # Extract date_str from current_file_path for backup naming
-            # e.g., portfolio_20260207.json -> 20260207
-            match = re.search(r'portfolio_(\d{8})\.json', current_file_path)
-            date_str = match.group(1) if match else datetime.now().strftime("%Y%m%d")
-
-            # Backup Report
-            report_file = os.path.join(dependencies.history_dir, f"report_{date_str}.txt")
-            with open(report_file, 'w', encoding='utf-8') as f:
-                f.write(final_message)
-
-            # Send
             notify(final_message)
             logging.info("[Scheduler] Notification sent and report backed up.")
 
-        except Exception as e:
-            logging.error(f"[Scheduler] Notification failed: {e}")
-            notify(f"⚠️ Scheduler Error: {e}")
+        except Exception as exc:
+            logging.error(f"[Scheduler] Notification failed: {exc}")
+            notify(f"⚠️ Scheduler Error: {exc}")
+
+
+__all__ = [
+    "SchedulerPortfolioRunner",
+    "SchedulerReportDependencies",
+    "calculate_diff",
+    "format_performance_comparison",
+    "get_comparison_stats",
+    "run_daily_portfolio_report",
+]

@@ -1,13 +1,11 @@
 # Scheduled portfolio report interface adapter
 
-`portfolio_runner.py` creates the daily portfolio history and Telegram-facing
-report from an injected `PortfolioReader`. Tuesday through Saturday collect
-and report fresh data; Monday reuses Friday's saved report data; Sunday skips
-the job.
+`portfolio_runner.py` orchestrates the daily portfolio report job using an
+injected `PortfolioReader` and `PortfolioHistoryStore`. Tuesday through
+Saturday collect and report fresh data; Monday reuses Friday's saved snapshot;
+Sunday skips the job.
 
-History stays under the composition-provided
-`SchedulerReportDependencies.history_dir` (`portfolio_history`); the module
-retains `REPORTS_DIR` only as a default path constant and uses no runtime
-module-global collaborator. Comparison output covers one day, week, and month,
-with KRW and USD totals and the largest movers. Data timeouts remain visible
-through the configured notification path.
+File persistence lives in `src/infrastructure/portfolio/history_store.py`, and
+pure multi-period equity/mover calculations live in
+`src/domain/portfolio/performance.py`. This adapter handles scheduling policy,
+HTML formatting of comparison output, and operator notification delivery.
