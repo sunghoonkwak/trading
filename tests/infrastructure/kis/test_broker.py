@@ -980,7 +980,7 @@ def configure_kis_portfolio_feature_flags():
         configure_feature_flags,
         configure_serialized_operations,
     )
-    from infrastructure.trading_configuration import (
+    from infrastructure.runtime_settings import (
         is_kis_domestic_enabled,
         is_kis_rest_api_enabled,
     )
@@ -1057,7 +1057,7 @@ def test_price_fetch_uses_real_env_even_when_paper_flag_is_true(monkeypatch):
 
     monkeypatch.setattr(ka, "isPaperTrading", lambda: True)
     monkeypatch.setattr(
-        market_data.trading_config,
+        market_data.kis_market_codes,
         "get_kis_exchange_code",
         lambda ticker: "NAS",
     )

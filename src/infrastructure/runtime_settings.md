@@ -15,6 +15,9 @@ broker-specific contracts remain in their owning packages (`domain.strategy.cons
   calls without an explicit `timeout`.
 - `ENV_TRUE_VALUES` / `ENV_FALSE_VALUES`: Shared string sets for interpreting
   boolean environment feature flags consistently across modules.
+- Broker feature flags: `is_kis_rest_api_enabled()`, `is_kis_domestic_enabled()`,
+  `is_toss_websocket_enabled()`, `is_kis_market_ws_enabled()`, and
+  `is_toss_buy_warning_guard_enabled()`.
 
 ## Usage Example
 

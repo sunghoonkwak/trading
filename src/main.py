@@ -24,7 +24,7 @@ except ImportError:
 
 import runtime_wiring
 from application.runtime_service import RuntimeCommandResult, RuntimeController
-from infrastructure import display, event_pipe, lock_manager
+from infrastructure import display, event_pipe, lock_manager, runtime_settings
 from infrastructure import trading_configuration as trading_config
 from infrastructure.logger import LogManager
 from infrastructure.runtime_settings import CONFIG_ROOT
@@ -195,7 +195,7 @@ class TradingSystem:
             time.sleep(0.5)
 
             # REST & WS Auth
-            if trading_config.is_kis_rest_api_enabled():
+            if runtime_settings.is_kis_rest_api_enabled():
                 auth_id = request_kis_auth()
                 auth_response = wait_for_response(auth_id, timeout=30.0)
                 if not auth_response or not auth_response.success:
@@ -258,7 +258,7 @@ class TradingSystem:
             logging.info(f"[Startup] Toss token ready: {token_path}")
             print("[Startup] ✓ Toss API token ready")
 
-            if trading_config.is_toss_websocket_enabled():
+            if runtime_settings.is_toss_websocket_enabled():
                 from infrastructure.toss.ws import TossQuoteTracker
 
                 quote_tracker = TossQuoteTracker(

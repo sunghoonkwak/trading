@@ -17,10 +17,10 @@ from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
 from infrastructure.event_pipe import print_viewer
 from infrastructure.kis.constants import US_EXCHANGE_CODES
+from infrastructure.kis.market_codes import strip_market_prefix
 from infrastructure.kis.ws_parser import mask_dict_for_log
 from infrastructure.order_admin import sync_open_orders
 from infrastructure.text_format import format_number, get_fixed_width
-from infrastructure.trading_configuration import strip_market_prefix
 
 _MAX_RECENT_ORDER_EVENTS = 1_000
 _recent_order_events: OrderedDict[tuple[str, ...], None] = OrderedDict()
@@ -291,7 +291,7 @@ def _handle_domestic_market(tr_id: str, row) -> bool:
         except:
             return True
 
-    cfg = trading_config.get_stock_info(code)
+    cfg = trading_config.get_stock_info(strip_market_prefix(code))
     if not cfg:
         return True
 
@@ -370,7 +370,7 @@ def _handle_overseas_market(tr_id: str, row) -> bool:
         except:
             return True
 
-    cfg = trading_config.get_stock_info(code)
+    cfg = trading_config.get_stock_info(strip_market_prefix(code))
     if not cfg:
         return True
 
@@ -404,7 +404,7 @@ def _handle_domestic_order(row) -> bool:
         rfus_yn = row.get('RFUS_YN', '0')
         order_no = row['ODER_NO']
 
-        cfg = trading_config.get_stock_info(code)
+        cfg = trading_config.get_stock_info(strip_market_prefix(code))
 
         price = format_number(str(row.get('CNTG_UNPR', '0')).strip())
         qty = format_number(row['CNTG_QTY'])
@@ -500,7 +500,7 @@ def _handle_overseas_order(tr_id: str, row) -> bool:
         if code.startswith('000') and len(code) > 8:
             code = code.lstrip('0') or "Unknown"
 
-        cfg = trading_config.get_stock_info(code)
+        cfg = trading_config.get_stock_info(strip_market_prefix(code))
         time_v = str(row.get('STCK_CNTG_HOUR', '000000')).strip()
 
         if not time_v or time_v in ["0", "000000"]:

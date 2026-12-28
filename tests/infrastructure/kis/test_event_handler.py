@@ -190,7 +190,7 @@ def test_overseas_market_formats_canonical_six_column_mkt_schema(monkeypatch):
     monkeypatch.setattr(
         kis_event_handler.trading_config,
         "get_stock_info",
-        lambda code: {"name": "Apple Inc.", "market": "NAS"} if code == "DNASAAPL" else None,
+        lambda code: {"name": "Apple Inc.", "market": "NAS"} if code == "AAPL" else None,
     )
     monkeypatch.setattr(
         kis_event_handler,

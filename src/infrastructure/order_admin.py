@@ -16,6 +16,7 @@ from domain.order_formatting import (
     toss_order_label_from_row,
 )
 from domain.portfolio.symbols import is_kr_asset
+from infrastructure import runtime_settings
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, clear_order_states, update_order_state
 
@@ -271,9 +272,9 @@ def fetch_open_orders() -> Tuple[pd.DataFrame, int, int, int]:
     df_kr = pd.DataFrame()
     fetch_attempts = 0
     successful_fetches = 0
-    if trading_config.is_kis_rest_api_enabled():
+    if runtime_settings.is_kis_rest_api_enabled():
         fetch_attempts += 1
-        if trading_config.is_kis_domestic_enabled():
+        if runtime_settings.is_kis_domestic_enabled():
             fetch_attempts += 1
         try:
             trenv = _get_trenv()
@@ -294,7 +295,7 @@ def fetch_open_orders() -> Tuple[pd.DataFrame, int, int, int]:
         except Exception as e:
             logging.error("[OrderAdmin] US order fetch failed: %s", e)
 
-        if trading_config.is_kis_domestic_enabled():
+        if runtime_settings.is_kis_domestic_enabled():
             try:
                 trenv = _get_trenv()
                 cano = trenv.my_acct
@@ -436,7 +437,7 @@ def _execute_kis_domestic_manage_action(
     order_data: Dict[str, Any],
     new_price: Optional[str],
 ) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
-    if not trading_config.is_kis_domestic_enabled():
+    if not runtime_settings.is_kis_domestic_enabled():
         return None, "KIS domestic order management is disabled"
 
     trenv = _get_trenv()
@@ -498,7 +499,7 @@ def _execute_kis_manage_action(
     order_data: Dict[str, Any],
     new_price: Optional[str],
 ) -> Tuple[Optional[pd.DataFrame], Optional[str]]:
-    if not trading_config.is_kis_rest_api_enabled():
+    if not runtime_settings.is_kis_rest_api_enabled():
         return None, "KIS REST API is disabled"
 
     if market == "KR":

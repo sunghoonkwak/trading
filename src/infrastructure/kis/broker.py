@@ -11,6 +11,7 @@ from application.ports.contracts import BrokerOrderEvent
 from domain.order_formatting import normalize_broker_order_id
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC, TZ_ET
+from infrastructure import runtime_settings
 from infrastructure import trading_configuration as trading_config
 from infrastructure.kis.constants import (
     EXCHANGE_CODE_MAP,
@@ -100,7 +101,7 @@ def parse_overseas_orderable_usd(result) -> float:
 
 def get_orderable_usd(symbol: str, order_price: float) -> float:
     """Return KIS overseas buying power for a representative USD buy."""
-    if not trading_config.is_kis_rest_api_enabled():
+    if not runtime_settings.is_kis_rest_api_enabled():
         raise RuntimeError("KIS REST API is disabled")
 
     ovrs_excg_cd = resolve_overseas_exchange_code(symbol)
@@ -119,7 +120,7 @@ def get_orderable_usd(symbol: str, order_price: float) -> float:
 
 def place_overseas_order(order: StrategyOrder) -> Tuple[bool, str]:
     """Place a single overseas stock order through KIS."""
-    if not trading_config.is_kis_rest_api_enabled():
+    if not runtime_settings.is_kis_rest_api_enabled():
         return False, "KIS REST API is disabled"
     if order.side not in {OrderSide.BUY, OrderSide.SELL}:
         return False, f"Unsupported KIS order side: {order.side!r}"
@@ -243,7 +244,7 @@ def fetch_order_lifecycle_events(
     unresolved_orders: List[dict[str, Any]],
 ) -> List[BrokerOrderEvent]:
     """Query KIS overseas ``inquire_ccnl`` for unresolved strategy orders."""
-    if not unresolved_orders or not trading_config.is_kis_rest_api_enabled():
+    if not unresolved_orders or not runtime_settings.is_kis_rest_api_enabled():
         return []
 
     dates = sorted(

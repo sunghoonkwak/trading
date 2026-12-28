@@ -19,7 +19,8 @@ def _load_event_handler(monkeypatch):
     fake_display.remove_order_state = lambda *args, **kwargs: None
     fake_trading_config = types.ModuleType("infrastructure.trading_configuration")
     fake_trading_config.get_stock_info = lambda _code: None
-    fake_trading_config.strip_market_prefix = lambda value: value
+    fake_kis_market_codes = types.ModuleType("infrastructure.kis.market_codes")
+    fake_kis_market_codes.strip_market_prefix = lambda value: value
     fake_ws_parser = types.ModuleType("infrastructure.kis.ws_parser")
     fake_ws_parser.mask_dict_for_log = lambda value: value
     fake_kis_constants = types.ModuleType("infrastructure.kis.constants")
@@ -28,12 +29,14 @@ def _load_event_handler(monkeypatch):
     )
     fake_kis.ws_parser = fake_ws_parser
     fake_kis.constants = fake_kis_constants
+    fake_kis.market_codes = fake_kis_market_codes
     fake_infrastructure.kis = fake_kis
     fake_order_admin = types.ModuleType("infrastructure.order_admin")
     fake_order_admin.sync_open_orders = lambda: None
 
     monkeypatch.setitem(sys.modules, "infrastructure", fake_infrastructure)
     monkeypatch.setitem(sys.modules, "infrastructure.kis", fake_kis)
+    monkeypatch.setitem(sys.modules, "infrastructure.kis.market_codes", fake_kis_market_codes)
     monkeypatch.setitem(sys.modules, "infrastructure.event_pipe", fake_event_pipe)
     monkeypatch.setitem(sys.modules, "infrastructure.display", fake_display)
     monkeypatch.setitem(

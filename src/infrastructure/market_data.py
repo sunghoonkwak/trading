@@ -4,7 +4,8 @@
 import logging
 from typing import Dict, Iterable, Optional
 
-from infrastructure import trading_configuration as trading_config
+from infrastructure import runtime_settings
+from infrastructure.kis import market_codes as kis_market_codes
 
 
 def _get_price_module():
@@ -15,11 +16,11 @@ def _get_price_module():
 
 def fetch_price(ticker: str, exchange: Optional[str] = None) -> float:
     """Fetch the latest REST price for a ticker through the KIS price API."""
-    if not trading_config.is_kis_rest_api_enabled():
+    if not runtime_settings.is_kis_rest_api_enabled():
         return 0.0
 
     if not exchange:
-        exchange = trading_config.get_kis_exchange_code(ticker)
+        exchange = kis_market_codes.get_kis_exchange_code(ticker)
     try:
         df = _get_price_module().price("", exchange, ticker.upper(), "real")
         if df is not None and not df.empty:

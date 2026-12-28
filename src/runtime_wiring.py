@@ -22,7 +22,7 @@ def build_order_lifecycle_service() -> Any:
 
 def build_order_reconciler(order_lifecycle_service: Any) -> Callable[..., dict[str, int]]:
     """Return a best-effort REST reconciler for unresolved strategy orders."""
-    from infrastructure import trading_configuration as trading_config
+    from infrastructure import runtime_settings
     from infrastructure.kis import broker as kis_broker
     from infrastructure.toss import broker as toss_broker
 
@@ -38,7 +38,7 @@ def build_order_reconciler(order_lifecycle_service: Any) -> Callable[..., dict[s
                         toss_broker.fetch_order_lifecycle_events,
                     )
                 elif key == "kis":
-                    if not trading_config.is_kis_rest_api_enabled():
+                    if not runtime_settings.is_kis_rest_api_enabled():
                         results["kis"] = 0
                         continue
                     results["kis"] = order_lifecycle_service.reconcile_orders(
@@ -62,6 +62,7 @@ def configure_gsheet_source(config_root: str) -> None:
 
 def configure_kis_portfolio_source(*, display_module: Any, trading_config: Any) -> None:
     """Configure KIS portfolio source feature flags, alerts, and serialized worker."""
+    from infrastructure import runtime_settings
     from infrastructure.kis.worker import WorkerSerializedKisOperations
     from infrastructure.portfolio.kis_source import (
         configure_alert_publisher,
@@ -70,8 +71,8 @@ def configure_kis_portfolio_source(*, display_module: Any, trading_config: Any) 
     )
 
     configure_feature_flags(
-        rest_api_enabled=trading_config.is_kis_rest_api_enabled,
-        domestic_enabled=trading_config.is_kis_domestic_enabled,
+        rest_api_enabled=runtime_settings.is_kis_rest_api_enabled,
+        domestic_enabled=runtime_settings.is_kis_domestic_enabled,
     )
     configure_alert_publisher(display_module.add_alert)
     configure_serialized_operations(WorkerSerializedKisOperations())
@@ -111,6 +112,7 @@ def build_portfolio_service(
     """Compose the portfolio use case from runtime adapters."""
     from application.portfolio_service import PortfolioService
     from domain.portfolio.weights import calculate_target_weights
+    from infrastructure import runtime_settings
     from infrastructure.config import ConfigFile, load_json, save_json
     from infrastructure.market_signals import get_fear_and_greed
     from infrastructure.system_state import is_kis_ready
@@ -125,7 +127,7 @@ def build_portfolio_service(
     )
     return PortfolioService(
         is_kis_ready=is_kis_ready,
-        is_kis_rest_enabled=trading_config.is_kis_rest_api_enabled,
+        is_kis_rest_enabled=runtime_settings.is_kis_rest_api_enabled,
         portfolio_source=portfolio_source,
         save_portfolio=lambda value: save_json(ConfigFile.PORTFOLIO, value),
         load_weights=lambda: load_json(ConfigFile.PORTFOLIO_WEIGHTS),
@@ -497,19 +499,22 @@ def configure_kis_runtime_adapters(
         if status is not None:
             update_kis_state(thread_status=status)
 
+    from infrastructure import runtime_settings
+    from infrastructure.kis.market_codes import get_kis_market_prefix
+
     configure_subscription_provider(
-        domestic_enabled=trading_config.is_kis_domestic_enabled,
+        domestic_enabled=runtime_settings.is_kis_domestic_enabled,
         domestic_tickers=lambda: (
             trading_config.get_enabled_tickers("KR")
-            if trading_config.is_kis_market_ws_enabled()
+            if runtime_settings.is_kis_market_ws_enabled()
             else []
         ),
         overseas_tickers=lambda: (
             trading_config.get_enabled_tickers("US")
-            if trading_config.is_kis_market_ws_enabled()
+            if runtime_settings.is_kis_market_ws_enabled()
             else []
         ),
-        market_prefix=trading_config.get_kis_market_prefix,
+        market_prefix=get_kis_market_prefix,
     )
     configure_ws_alert_publisher(display_module.add_alert)
     configure_ws_state_publisher(publish_websocket_state)
@@ -541,7 +546,7 @@ def configure_kis_runtime_adapters(
 
     configure_kis_vendor_hooks()
     configure_kis_worker_alert_publisher(display_module.add_alert)
-    configure_kis_worker_rest_api_enabled(trading_config.is_kis_rest_api_enabled)
+    configure_kis_worker_rest_api_enabled(runtime_settings.is_kis_rest_api_enabled)
     configure_kis_worker_state_publisher(publish_worker_thread_state)
 
 

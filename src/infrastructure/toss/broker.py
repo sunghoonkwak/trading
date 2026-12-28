@@ -8,7 +8,7 @@ from application.ports.contracts import BrokerOrderEvent
 from domain.order_formatting import mask_order_id
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
-from infrastructure import trading_configuration as trading_config
+from infrastructure import runtime_settings
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import load_access_token
 from infrastructure.toss.client import TossTimeoutError, parse_toss_float
@@ -27,7 +27,7 @@ _BLOCKING_BUY_WARNING_TYPES = frozenset({
 
 
 def _is_buy_warning_guard_enabled() -> bool:
-    return trading_config.is_toss_buy_warning_guard_enabled()
+    return runtime_settings.is_toss_buy_warning_guard_enabled()
 
 
 def _check_buy_warnings(symbol: str, access_token: str) -> str | None:

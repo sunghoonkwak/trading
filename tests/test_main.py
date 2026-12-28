@@ -60,20 +60,20 @@ class CredentialsTest(unittest.TestCase):
 
 
 def test_kis_rest_api_flag_defaults_to_enabled(monkeypatch):
-    from infrastructure import trading_configuration as trading_config
+    from infrastructure import runtime_settings
 
     monkeypatch.delenv("KIS_ENABLE_REST_API", raising=False)
 
-    assert trading_config.is_kis_rest_api_enabled() is True
+    assert runtime_settings.is_kis_rest_api_enabled() is True
 
 
 def test_kis_rest_api_flag_can_be_disabled(monkeypatch):
-    from infrastructure import trading_configuration as trading_config
+    from infrastructure import runtime_settings
 
     for value in ["0", "false", "no", "off"]:
         monkeypatch.setenv("KIS_ENABLE_REST_API", value)
 
-        assert trading_config.is_kis_rest_api_enabled() is False
+        assert runtime_settings.is_kis_rest_api_enabled() is False
 
 
 import json
@@ -1191,18 +1191,18 @@ def test_initialize_toss_skips_websocket_when_disabled(monkeypatch):
 
 
 def test_kis_market_ws_flag_follows_toss_ws_default_and_explicit_override(monkeypatch):
-    from infrastructure import trading_configuration as trading_config
+    from infrastructure import runtime_settings
 
     monkeypatch.delenv("TOSS_ENABLE_WS", raising=False)
     monkeypatch.delenv("KIS_ENABLE_MARKET_WS", raising=False)
-    assert trading_config.is_kis_market_ws_enabled() is False
+    assert runtime_settings.is_kis_market_ws_enabled() is False
 
     monkeypatch.setenv("TOSS_ENABLE_WS", "false")
-    assert trading_config.is_kis_market_ws_enabled() is True
+    assert runtime_settings.is_kis_market_ws_enabled() is True
 
     monkeypatch.setenv("TOSS_ENABLE_WS", "true")
     monkeypatch.setenv("KIS_ENABLE_MARKET_WS", "true")
-    assert trading_config.is_kis_market_ws_enabled() is True
+    assert runtime_settings.is_kis_market_ws_enabled() is True
 
 
 def test_api_quotes_returns_configured_tickers_and_snapshots():

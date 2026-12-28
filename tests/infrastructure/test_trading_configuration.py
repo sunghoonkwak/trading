@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 def test_market_prefix_helpers_use_shared_market_mapping(monkeypatch):
     from infrastructure import trading_configuration as trading_config
+    from infrastructure.kis import market_codes
 
     monkeypatch.setattr(
         trading_config,
@@ -17,15 +18,16 @@ def test_market_prefix_helpers_use_shared_market_mapping(monkeypatch):
         },
     )
 
-    assert trading_config.strip_market_prefix("DNYSIBM") == "IBM"
-    assert trading_config.get_stock_info("DNYSIBM")["ticker"] == "IBM"
-    assert trading_config.get_kis_exchange_code("IBM") == "NYS"
-    assert trading_config.get_kis_market_prefix("IBM") == "DNYSIBM"
-    assert trading_config.get_kis_market_prefix("DNYSIBM") == "DNYSIBM"
+    assert market_codes.strip_market_prefix("DNYSIBM") == "IBM"
+    assert trading_config.get_stock_info(market_codes.strip_market_prefix("DNYSIBM"))["ticker"] == "IBM"
+    assert market_codes.get_kis_exchange_code("IBM") == "NYS"
+    assert market_codes.get_kis_market_prefix("IBM") == "DNYSIBM"
+    assert market_codes.get_kis_market_prefix("DNYSIBM") == "DNYSIBM"
 
 
 def test_us_exchange_aliases_stay_aligned_across_config_and_kis_constants(monkeypatch):
     from infrastructure import trading_configuration as trading_config
+    from infrastructure.kis import market_codes
     from infrastructure.kis.constants import EXCHANGE_CODE_MAP, US_EXCHANGE_CODES
 
     assert US_EXCHANGE_CODES == frozenset(
@@ -38,7 +40,7 @@ def test_us_exchange_aliases_stay_aligned_across_config_and_kis_constants(monkey
             "CONFIG",
             {"KR": [], "US": [{"ticker": "TEST", "name": "Test", "market": alias}]},
         )
-        assert trading_config.get_kis_exchange_code("TEST") in {"NAS", "NYS", "AMS"}
+        assert market_codes.get_kis_exchange_code("TEST") in {"NAS", "NYS", "AMS"}
 
 
 def test_event_message_json_preserves_message_text():
