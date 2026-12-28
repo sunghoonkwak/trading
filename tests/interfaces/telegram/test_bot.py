@@ -4,6 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 
 from domain.strategy.base import OrderSide, StrategyOrder, StrategyStatus
@@ -11,6 +13,7 @@ from interfaces.telegram import memo as telegram_memo
 from interfaces.telegram import portfolio as telegram_portfolio
 from interfaces.telegram import rebalancing as telegram_rebalancing
 from interfaces.telegram import strategy as telegram_strategy
+from interfaces.telegram import system as telegram_system
 
 
 def _portfolio_dependencies(**overrides):
@@ -610,11 +613,17 @@ def test_ticker_keyboard_uses_injected_stock_configuration():
     assert keyboard.inline_keyboard[0][0].text == "QQQ"
 
 
-def test_gsheet_command_refreshes_only_gsheet_cache(monkeypatch):
+def test_gsheet_command_opens_menu_and_refresh_callback_updates_cache(monkeypatch):
     replies = []
+    edits = []
 
     async def fake_reply(update, text, **kwargs):
-        replies.append(text)
+        replies.append((text, kwargs))
+        return SimpleNamespace(message_id=101)
+
+    async def fake_edit(update, text, **kwargs):
+        edits.append((text, kwargs))
+        return SimpleNamespace(message_id=101)
 
     class ImmediateResult:
         def __init__(self, value):
@@ -634,29 +643,169 @@ def test_gsheet_command_refreshes_only_gsheet_cache(monkeypatch):
         lambda: FakeLoop(),
     )
     monkeypatch.setattr(telegram_portfolio, "wrap_reply", fake_reply)
+    monkeypatch.setattr(telegram_portfolio, "wrap_edit", fake_edit)
     refresh = lambda: {
-            "success": True,
-            "holdings_count": 3,
-            "cash_count": 1,
-            "accounts_count": 2,
-            "error": None,
-            "last_updated": "2026-06-26T01:02:03+00:00",
-        }
+        "success": True,
+        "holdings_count": 3,
+        "cash_count": 1,
+        "accounts_count": 2,
+        "error": None,
+        "last_updated": "2026-06-26T01:02:03+00:00",
+    }
 
-    class Update:
-        pass
+    class FakeQuery:
+        def __init__(self, data):
+            self.data = data
 
-    class Context:
-        user_data = {}
+        async def answer(self):
+            return None
 
+    context = SimpleNamespace(user_data={})
     handler = telegram_portfolio.PortfolioCommandHandler(
         _portfolio_dependencies(refresh_gsheet_cache=refresh)
     )
-    asyncio.run(handler.cmd_gsheet(Update(), Context()))
 
+    state = asyncio.run(handler.cmd_gsheet(SimpleNamespace(), context))
+    assert state == telegram_portfolio.GSHEET_MENU
     assert len(replies) == 1
-    assert "GSheet cache updated" in replies[0]
-    assert "Holdings: 3" in replies[0]
+    markup = replies[0][1]["reply_markup"]
+    callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
+    assert callbacks == ["gsheet_refresh", "gsheet_toss_preview", "gsheet_cancel"]
+
+    next_state = asyncio.run(
+        handler.handle_gsheet_callback(
+            SimpleNamespace(callback_query=FakeQuery("gsheet_refresh")),
+            context,
+        )
+    )
+    assert next_state == telegram_portfolio.ConversationHandler.END
+    assert "GSheet cache updated" in edits[-1][0]
+    assert "Holdings: 3" in edits[-1][0]
+
+
+def test_gsheet_toss_sync_preview_and_apply_flow(monkeypatch):
+    from application.gsheet_sync_service import (
+        GsheetSyncApplyResult,
+        GsheetSyncPreviewResult,
+    )
+    from domain.portfolio.gsheet_sync import (
+        CellChange,
+        GsheetSyncPlan,
+        UnregisteredHolding,
+    )
+
+    edits = []
+
+    async def fake_edit(update, text, **kwargs):
+        edits.append((text, kwargs))
+        return SimpleNamespace(message_id=202)
+
+    class ImmediateResult:
+        def __init__(self, value):
+            self.value = value
+
+        def __await__(self):
+            yield
+            return self.value
+
+    class FakeLoop:
+        def run_in_executor(self, executor, func, *args):
+            return ImmediateResult(func(*args))
+
+    monkeypatch.setattr(
+        telegram_portfolio.asyncio,
+        "get_running_loop",
+        lambda: FakeLoop(),
+    )
+    monkeypatch.setattr(telegram_portfolio, "wrap_edit", fake_edit)
+
+    plan = GsheetSyncPlan(
+        account_name="토스",
+        changes=(
+            CellChange("USD", 4, "QQQM", False, False, 10.0, 12.0, 200.0, 205.5, True, True),
+            CellChange("USD", 15, "SOXL", False, True, 5.0, 0.0, 30.0, 0.0, True, True),
+            CellChange("USD", 44, "달러예수금", True, False, 500.0, 750.25, 1.0, 1.0, True, False),
+        ),
+        unregistered_holdings=(
+            UnregisteredHolding("USD", "TSLA", "Tesla", 2.0, 250.0),
+        ),
+    )
+    applied_plans = []
+    sync_service = SimpleNamespace(
+        preview_toss_sync=lambda: GsheetSyncPreviewResult(success=True, plan=plan),
+        apply_toss_sync=lambda submitted_plan: (
+            applied_plans.append(submitted_plan)
+            or GsheetSyncApplyResult(success=True, updated_rows=3, cache_refreshed=True)
+        ),
+    )
+
+    class FakeQuery:
+        def __init__(self, data):
+            self.data = data
+
+        async def answer(self):
+            return None
+
+    context = SimpleNamespace(user_data={})
+    handler = telegram_portfolio.PortfolioCommandHandler(
+        _portfolio_dependencies(gsheet_sync_service=sync_service)
+    )
+
+    state = asyncio.run(
+        handler.handle_gsheet_callback(
+            SimpleNamespace(callback_query=FakeQuery("gsheet_toss_preview")),
+            context,
+        )
+    )
+    assert state == telegram_portfolio.GSHEET_CONFIRM
+    assert telegram_system.is_runtime_confirmation_pending(context) is True
+    assert "Toss → Google Sheets Update Preview" in edits[-1][0]
+    assert "QQQM" in edits[-1][0]
+    assert "Sold Out" in edits[-1][0]
+    assert "달러예수금" in edits[-1][0]
+    assert "TSLA" in edits[-1][0]
+
+    done_state = asyncio.run(
+        handler.handle_gsheet_callback(
+            SimpleNamespace(callback_query=FakeQuery("gsheet_toss_apply")),
+            context,
+        )
+    )
+    assert done_state == telegram_portfolio.ConversationHandler.END
+    assert telegram_system.is_runtime_confirmation_pending(context) is False
+    assert applied_plans == [plan]
+    assert "Google Sheets Updated" in edits[-1][0]
+    assert "Updated rows: <b>3</b>" in edits[-1][0]
+    assert "QQQM" in edits[-1][0]
+    assert "Sold Out" in edits[-1][0]
+    assert "달러예수금" in edits[-1][0]
+    assert "TSLA" in edits[-1][0]
+
+
+def test_gsheet_callbacks_are_blocked_when_runtime_is_off(monkeypatch):
+    replies = []
+
+    async def fake_reply(update, text, **kwargs):
+        replies.append(text)
+
+    monkeypatch.setattr(telegram_system, "wrap_reply", fake_reply)
+
+    class FakeQuery:
+        data = "gsheet_toss_preview"
+
+        async def answer(self):
+            return None
+
+    controller = SimpleNamespace(is_running=lambda: False)
+    with pytest.raises(telegram_system.ApplicationHandlerStop):
+        asyncio.run(
+            telegram_system.block_runtime_callbacks_when_off(
+                controller,
+                SimpleNamespace(callback_query=FakeQuery()),
+                SimpleNamespace(user_data={}),
+            )
+        )
+    assert any("Trading runtime is OFF" in msg for msg in replies)
 
 
 def test_format_weight_diffs_shows_group_total_and_main_ticker(monkeypatch):

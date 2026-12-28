@@ -6,9 +6,11 @@ The composition root injects the private service-account file path through
 `configure_service_account_file()`. The adapter returns the established
 normalized holdings, accounts, asset-info, and cash-holdings shape.
 
-The adapter is read-only. Connection failures retain the historical `None`
-result and console message so portfolio integration can produce its normal
-safe partial result.
+Portfolio reads and cache refreshes remain read-only. Explicit user-confirmed
+Toss sync updates write only validated numeric values into columns `C` and `D`
+via `apply_cell_updates()`. Connection failures in `connect_google_sheet()`
+retain the historical `None` result and console message so portfolio
+integration can produce its normal safe partial result.
 
 ## Responsibilities
 
@@ -18,13 +20,29 @@ safe partial result.
 3. Normalize worksheet rows into `holdings`, `accounts`, `asset_info`, and
    `cash_holdings` source records.
 4. Cache completed source reads and retain the last safe cache on exceptions.
+5. Read unformatted row coordinates (`fetch_sync_rows()`) and apply validated
+   numeric `C`/`D` cell updates (`apply_cell_updates()`) without inserting or
+   deleting rows.
 
 ## Public functions
 
 ### `connect_google_sheet(sheet_name)`
 
 Returns the requested worksheet, or `None` after logging the established
-connection failure message. It never writes to Google Sheets.
+connection failure message.
+
+### `read_worksheet_rows(worksheet, sheet_name)` / `fetch_sync_rows()`
+
+Reads `USD` and `KRW` rows using `UNFORMATTED_VALUE` with 1-indexed row
+numbers (including zero-quantity rows) so Toss sync can compute exact cell
+diffs without display-formatting drift.
+
+### `apply_cell_updates(updates_by_sheet)`
+
+Validates that every A1 target range is a single-row `C`, `D`, or `C:D` cell
+range containing finite numbers, then applies updates using
+`worksheet.batch_update(..., value_input_option="RAW")`. Formula columns (`E`,
+`G`) and summary columns (`I:L`) are never modified.
 
 ### `parse_worksheet_data(worksheet, currency)`
 

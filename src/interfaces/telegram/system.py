@@ -35,6 +35,7 @@ RUNTIME_REQUIRED_COMMANDS = {
 }
 RUNTIME_CALLBACK_PREFIXES = (
     "port_",
+    "gsheet_",
     "strategy_",
     "reb_",
     "clear_strategy_history_",

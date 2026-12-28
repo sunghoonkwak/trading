@@ -19,7 +19,7 @@ module-global runtime registries.
      guard rejecting any update outside the configured `chat_id`.
    - `block_runtime_commands_when_off()` and
      `block_runtime_callbacks_when_off()` (`group=-1`) block runtime-dependent
-     commands (case-insensitively) and callbacks (`port_`, `strategy_`, `reb_`,
+     commands (case-insensitively) and callbacks (`port_`, `gsheet_`, `strategy_`, `reb_`,
      `clear_strategy_history_`) while the trading runtime is OFF.
    - Pending confirmation state records an expiration timestamp
      (`DEFAULT_CONFIRMATION_TIMEOUT_SECONDS = 60.0`) so abandoned prompts

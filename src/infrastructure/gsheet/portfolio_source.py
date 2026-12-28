@@ -1,6 +1,8 @@
 """Google Sheets source adapter and cache for external portfolio holdings."""
 
 import logging
+import math
+import re
 import threading
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -9,7 +11,12 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import gspread
 from google.oauth2.service_account import Credentials
 
+from domain.portfolio.gsheet_sync import SheetRowRecord
 from domain.portfolio.scope import empty_portfolio_source
+
+_ALLOWED_UPDATE_RANGE_RE = re.compile(
+    r"^(?:C(?P<c_row>[1-9]\d*)(?::D(?P<cd_row>[1-9]\d*))?|D(?P<d_row>[1-9]\d*))$"
+)
 
 _service_account_file: Optional[str] = None
 _portfolio_cache_lock = threading.Lock()
@@ -34,21 +41,164 @@ def _normalize_account_name(raw_name: str) -> str:
     return raw_name.strip()
 
 
+def connect_google_spreadsheet():
+    """Connect to the configured Google Sheets workbook."""
+    if _service_account_file is None:
+        raise RuntimeError("Google service-account file is not configured")
+    credentials = Credentials.from_service_account_file(
+        _service_account_file,
+        scopes=SCOPES,
+    )
+    client = gspread.authorize(credentials)
+    return client.open(SPREADSHEET_NAME)
+
+
 def connect_google_sheet(sheet_name: str):
     """Connect to a configured Google Sheets worksheet."""
     try:
-        if _service_account_file is None:
-            raise RuntimeError("Google service-account file is not configured")
-        credentials = Credentials.from_service_account_file(
-            _service_account_file,
-            scopes=SCOPES,
-        )
-        client = gspread.authorize(credentials)
-        spreadsheet = client.open(SPREADSHEET_NAME)
+        spreadsheet = connect_google_spreadsheet()
         return spreadsheet.worksheet(sheet_name)
     except Exception as error:
         print(f"Failed to connect to Google Sheets ({sheet_name}): {error}")
         return None
+
+
+def _parse_sheet_number(raw_value: Any) -> float:
+    """Parse an unformatted or display-formatted Google Sheets numeric cell."""
+    if isinstance(raw_value, bool):
+        raise ValueError("Boolean cell is not numeric")
+    if isinstance(raw_value, (int, float)):
+        number = float(raw_value)
+        if not math.isfinite(number):
+            raise ValueError("Non-finite numeric cell")
+        return number
+
+    cleaned = (
+        str(raw_value)
+        .strip()
+        .replace(",", "")
+        .replace("$", "")
+        .replace("₩", "")
+        .replace("\\", "")
+    )
+    if not cleaned:
+        return 0.0
+    number = float(cleaned)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite numeric cell")
+    return number
+
+
+def _get_unformatted_rows(worksheet: Any) -> list[list[Any]]:
+    """Read raw numeric values when supported, falling back to plain get_all_values."""
+    try:
+        return worksheet.get_all_values(value_render_option="UNFORMATTED_VALUE")
+    except TypeError:
+        return worksheet.get_all_values()
+
+
+def read_worksheet_rows(worksheet: Any, sheet_name: str) -> list[SheetRowRecord]:
+    """Read worksheet rows with 1-indexed row numbers for targeted sync updates."""
+    records: list[SheetRowRecord] = []
+    for row_number, row in enumerate(_get_unformatted_rows(worksheet)[2:], start=3):
+        if len(row) < 6:
+            continue
+
+        ticker = str(row[0]).strip()
+        stock_name = str(row[1]).strip()
+        raw_account_name = str(row[5]).strip()
+        if not ticker or not raw_account_name:
+            continue
+
+        try:
+            quantity = _parse_sheet_number(row[2])
+            average_price = _parse_sheet_number(row[3])
+        except ValueError:
+            continue
+
+        account_name = _normalize_account_name(raw_account_name)
+        is_cash = "예수금" in ticker or "예수금" in stock_name
+        records.append(
+            SheetRowRecord(
+                sheet_name=sheet_name,
+                row_number=row_number,
+                ticker=ticker,
+                name=stock_name or ticker,
+                qty=quantity,
+                avg_price=average_price,
+                account_name=account_name,
+                is_cash=is_cash,
+            )
+        )
+    return records
+
+
+def fetch_sync_rows(
+    sheet_names: tuple[str, ...] = ("USD", "KRW"),
+) -> Tuple[list[SheetRowRecord], Optional[str]]:
+    """Fetch row metadata across worksheets for Toss-to-GSheet sync."""
+    try:
+        spreadsheet = connect_google_spreadsheet()
+    except Exception as error:
+        return [], f"Failed to connect to Google Sheets: {error}"
+
+    rows: list[SheetRowRecord] = []
+    for sheet_name in sheet_names:
+        try:
+            worksheet = spreadsheet.worksheet(sheet_name)
+            rows.extend(read_worksheet_rows(worksheet, sheet_name))
+        except Exception as error:
+            return [], f"Failed to read {sheet_name} sheet: {error}"
+    return rows, None
+
+
+def _validate_cell_update_entry(entry: dict[str, Any]) -> None:
+    """Enforce that writes only target numeric values in columns C and/or D."""
+    cell_range = str(entry.get("range", "")).strip()
+    match = _ALLOWED_UPDATE_RANGE_RE.fullmatch(cell_range)
+    if not match:
+        raise ValueError(f"Disallowed GSheet update range: {cell_range!r}")
+
+    c_row = match.group("c_row")
+    cd_row = match.group("cd_row")
+    if c_row and cd_row and c_row != cd_row:
+        raise ValueError(f"Cross-row GSheet update range is not allowed: {cell_range!r}")
+
+    expected_cols = 2 if (c_row and cd_row) else 1
+    values = entry.get("values")
+    if (
+        not isinstance(values, list)
+        or len(values) != 1
+        or not isinstance(values[0], list)
+        or len(values[0]) != expected_cols
+    ):
+        raise ValueError(f"Invalid GSheet update payload for range {cell_range!r}")
+
+    for item in values[0]:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) or not math.isfinite(item):
+            raise ValueError(f"Non-numeric GSheet update value for range {cell_range!r}")
+
+
+def apply_cell_updates(updates_by_sheet: dict[str, list[dict[str, Any]]]) -> int:
+    """Apply validated C/D numeric cell updates via worksheet batch_update."""
+    validated: dict[str, list[dict[str, Any]]] = {}
+    for sheet_name, entries in updates_by_sheet.items():
+        if not entries:
+            continue
+        for entry in entries:
+            _validate_cell_update_entry(entry)
+        validated[sheet_name] = list(entries)
+
+    if not validated:
+        return 0
+
+    spreadsheet = connect_google_spreadsheet()
+    updated_count = 0
+    for sheet_name, entries in validated.items():
+        worksheet = spreadsheet.worksheet(sheet_name)
+        worksheet.batch_update(entries, value_input_option="RAW")
+        updated_count += len(entries)
+    return updated_count
 
 
 def parse_worksheet_data(worksheet: Any, currency: str) -> dict[str, Any]:

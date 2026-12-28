@@ -212,12 +212,15 @@ def build_telegram_init_kwargs(
     display_module: Any,
 ) -> dict[str, Any]:
     """Assemble explicit Telegram adapter dependencies."""
+    from application.gsheet_sync_service import GsheetSyncService
     from application.strategy_execution import normalize_strategy_history_date
     from domain.portfolio.weights import get_cash_weight
     from infrastructure import market_data, market_signals, order_admin
     from infrastructure import trading_configuration as stock_configuration
     from infrastructure.config import ConfigFile, file_lock, load_json, save_json
+    from infrastructure.gsheet import apply_cell_updates, fetch_sync_rows
     from infrastructure.portfolio import refresh_gsheet_cache
+    from infrastructure.portfolio.integration import fetch_toss_portfolio_source
     from infrastructure.portfolio.weight_diffs import (
         WeightDiffDependencies,
         get_weight_diffs,
@@ -248,6 +251,12 @@ def build_telegram_init_kwargs(
             refresh_gsheet_cache=refresh_gsheet_cache,
             load_stock_configuration=stock_configuration.load_stock_configuration,
             get_fear_and_greed=market_signals.get_fear_and_greed,
+            gsheet_sync_service=GsheetSyncService(
+                fetch_toss=fetch_toss_portfolio_source,
+                fetch_sheet_rows=fetch_sync_rows,
+                apply_sheet_updates=apply_cell_updates,
+                refresh_gsheet_cache=refresh_gsheet_cache,
+            ),
         ),
         "strategy_dependencies": StrategyCommandDependencies(
             strategy_run_service=strategy_runtime.strategy_run_service(),

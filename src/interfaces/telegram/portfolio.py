@@ -8,6 +8,7 @@ for interactive ticker selection.
 import logging
 import warnings
 from dataclasses import dataclass
+from html import escape
 
 from telegram.warnings import PTBUserWarning
 
@@ -42,10 +43,17 @@ from interfaces.telegram.portfolio_formatter import (
     format_weight_diffs,
 )
 
+from .system import (
+    clear_runtime_confirmation_pending,
+    get_pending_confirmation_warning,
+    mark_runtime_confirmation_pending,
+)
 from .utils import expire_conversation_message, wrap_edit, wrap_reply
 
 # Conversation states
 SELECT_TICKER = 0
+GSHEET_MENU = 0
+GSHEET_CONFIRM = 1
 @dataclass(frozen=True)
 class PortfolioCommandDependencies:
     """Portfolio collaborators owned by one Telegram handler registration."""
@@ -57,6 +65,7 @@ class PortfolioCommandDependencies:
     refresh_gsheet_cache: Any
     load_stock_configuration: Callable[[], dict]
     get_fear_and_greed: Callable[[], float]
+    gsheet_sync_service: Any = None
 
 
 async def _run_in_executor(func, *args):
@@ -332,39 +341,364 @@ async def _cmd_portfolio_weight(
         logging.error(f"[TG] cmd_portfolio_weight failed: {e}")
 
 
+def build_gsheet_menu_keyboard() -> InlineKeyboardMarkup:
+    """Build the top-level /gsheet action menu."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "📥 Refresh Bot Cache (Sheet → Bot)",
+                    callback_data="gsheet_refresh",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "📤 Sync Toss to Sheet (Toss → Sheet)",
+                    callback_data="gsheet_toss_preview",
+                )
+            ],
+            [InlineKeyboardButton("❌ Close", callback_data="gsheet_cancel")],
+        ]
+    )
+
+
+def build_gsheet_sync_confirm_keyboard() -> InlineKeyboardMarkup:
+    """Build confirmation buttons for applying previewed Toss sheet updates."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✅ Apply to Sheet",
+                    callback_data="gsheet_toss_apply",
+                ),
+                InlineKeyboardButton("❌ Cancel", callback_data="gsheet_cancel"),
+            ]
+        ]
+    )
+
+
+def _format_sync_qty(value: float) -> str:
+    if abs(value - round(value)) < 1e-6:
+        return f"{int(round(value)):,}"
+    return f"{value:,.6f}".rstrip("0").rstrip(".")
+
+
+def _format_sync_amount(value: float, sheet_name: str) -> str:
+    if sheet_name.upper() == "KRW":
+        return f"₩{value:,.0f}"
+    if abs(value - round(value, 2)) > 1e-4:
+        formatted = f"{value:,.4f}".rstrip("0").rstrip(".")
+        return f"${formatted}"
+    return f"${value:,.2f}"
+
+
+def _format_sync_changes_lines(plan: Any) -> list[str]:
+    lines: list[str] = []
+    grouped: dict[str, list[Any]] = {}
+    for change in plan.changes:
+        grouped.setdefault(change.sheet_name, []).append(change)
+
+    for sheet_name, items in grouped.items():
+        lines.extend(["", f"<b>[{escape(sheet_name)} Sheet]</b>"])
+        for change in items:
+            ticker = escape(str(change.ticker))
+            if change.is_cash:
+                old_str = _format_sync_amount(change.old_qty, sheet_name)
+                new_str = _format_sync_amount(change.new_qty, sheet_name)
+                lines.append(
+                    f"💵 <b>{ticker}</b> (Row {change.row_number}): "
+                    f"<code>{old_str}</code> → <code>{new_str}</code>"
+                )
+                continue
+
+            parts = []
+            if change.update_qty:
+                parts.append(
+                    f"Qty <code>{_format_sync_qty(change.old_qty)}</code> → "
+                    f"<code>{_format_sync_qty(change.new_qty)}</code>"
+                )
+            if change.update_avg_price:
+                parts.append(
+                    f"Avg <code>{_format_sync_amount(change.old_avg_price, sheet_name)}</code> → "
+                    f"<code>{_format_sync_amount(change.new_avg_price, sheet_name)}</code>"
+                )
+            prefix = "🔻" if change.is_sold_out else "•"
+            suffix = ", Sold Out" if change.is_sold_out else ""
+            lines.append(
+                f"{prefix} <b>{ticker}</b> (Row {change.row_number}{suffix}): "
+                + ", ".join(parts)
+            )
+    return lines
+
+
+def _format_unregistered_holdings_lines(plan: Any) -> list[str]:
+    unregistered = getattr(plan, "unregistered_holdings", ()) or ()
+    if not unregistered:
+        return []
+    lines = ["", "⚠️ <b>Unregistered Holdings (Add Manually)</b>"]
+    for item in unregistered:
+        ticker = escape(str(item.ticker))
+        sheet = escape(str(item.sheet_name))
+        qty_str = _format_sync_qty(item.qty)
+        avg_str = _format_sync_amount(item.avg_price, item.sheet_name)
+        lines.append(
+            f"• [{sheet}] <b>{ticker}</b>: Qty <code>{qty_str}</code>, Avg <code>{avg_str}</code>"
+        )
+    return lines
+
+
+def format_gsheet_sync_preview(plan: Any) -> str:
+    """Render a dry-run diff preview for Toss-to-GSheet synchronization."""
+    if not plan.has_changes:
+        lines = ["✅ <b>Toss sheet is already up to date.</b>"]
+        lines.extend(_format_unregistered_holdings_lines(plan))
+        return "\n".join(lines)
+
+    lines = [
+        "📤 <b>Toss → Google Sheets Update Preview</b>",
+        f"Pending updates: <b>{len(plan.changes)}</b> (Qty / Avg Price cells only)",
+    ]
+    lines.extend(_format_sync_changes_lines(plan))
+    lines.extend(_format_unregistered_holdings_lines(plan))
+    return "\n".join(lines)
+
+
+def format_gsheet_sync_apply_result(plan: Any, apply_res: Any) -> str:
+    """Render the applied Toss-to-GSheet update summary with changed rows."""
+    cache_status = (
+        "Done" if apply_res.cache_refreshed else "Failed (sheet updated)"
+    )
+    lines = [
+        "✅ <b>Google Sheets Updated</b>",
+        "",
+        f"Updated rows: <b>{apply_res.updated_rows}</b>",
+        f"Bot cache refresh: <b>{cache_status}</b>",
+    ]
+    if apply_res.cache_error:
+        lines.append(
+            f"Cache warning: <code>{escape(str(apply_res.cache_error))}</code>"
+        )
+    lines.extend(_format_sync_changes_lines(plan))
+    lines.extend(_format_unregistered_holdings_lines(plan))
+    return "\n".join(lines)
+
+
+def _format_gsheet_cache_refresh_result(result: dict[str, Any]) -> str:
+    status = (
+        "✅ <b>GSheet cache updated</b>"
+        if result["success"]
+        else "⚠️ <b>GSheet cache updated with warnings</b>"
+    )
+    lines = [
+        status,
+        "",
+        f"Holdings: {result['holdings_count']}",
+        f"Cash rows: {result['cash_count']}",
+        f"Accounts: {result['accounts_count']}",
+    ]
+    if result.get("last_updated"):
+        lines.append(f"Updated: <code>{escape(str(result['last_updated']))}</code>")
+    if result.get("error"):
+        lines.extend(["", f"Warning: <code>{escape(str(result['error']))}</code>"])
+    return "\n".join(lines)
+
+
 async def _cmd_gsheet(
     dependencies: PortfolioCommandDependencies,
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    """Command handler for /gsheet - refresh cached GSheet source data."""
+    """Command handler for /gsheet - open Google Sheets action menu."""
     logging.info("[TG] /gsheet from user")
-    try:
-        result = await _run_in_executor(dependencies.refresh_gsheet_cache)
-        status = (
-            "✅ <b>GSheet cache updated</b>"
-            if result["success"]
-            else "⚠️ <b>GSheet cache updated with warnings</b>"
-        )
-        lines = [
-            status,
-            "",
-            f"Holdings: {result['holdings_count']}",
-            f"Cash rows: {result['cash_count']}",
-            f"Accounts: {result['accounts_count']}",
-        ]
-        if result.get("last_updated"):
-            lines.append(f"Updated: <code>{result['last_updated']}</code>")
-        if result.get("error"):
-            lines.extend(["", f"Warning: <code>{result['error']}</code>"])
-        await wrap_reply(update, "\n".join(lines), parse_mode='HTML')
-    except Exception as e:
-        logging.error(f"[TG] cmd_gsheet failed: {e}")
-        await wrap_reply(
+    user_data = cast(dict[Any, Any], context.user_data)
+    user_data.pop("gsheet_sync_plan", None)
+    clear_runtime_confirmation_pending(context)
+
+    menu_text = (
+        "📄 <b>Google Sheets Menu</b>\n\n"
+        "Select an action."
+    )
+    sent_msg = await wrap_reply(
+        update,
+        menu_text,
+        parse_mode="HTML",
+        reply_markup=build_gsheet_menu_keyboard(),
+    )
+    if sent_msg:
+        user_data["last_gsheet_msg_id"] = sent_msg.message_id
+    return GSHEET_MENU
+
+
+async def _handle_gsheet_callback(
+    dependencies: PortfolioCommandDependencies,
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    """Handle inline button actions for the /gsheet menu and sync confirmation."""
+    query = cast(CallbackQuery, update.callback_query)
+    user_data = cast(dict[Any, Any], context.user_data)
+    await query.answer()
+    action = cast(str, query.data)
+    logging.info("[TG] GSheet callback: %s", action)
+
+    if action == "gsheet_cancel":
+        user_data.pop("gsheet_sync_plan", None)
+        user_data.pop("last_gsheet_msg_id", None)
+        clear_runtime_confirmation_pending(context)
+        await wrap_edit(update, "❌ <b>Cancelled.</b>", parse_mode="HTML")
+        return ConversationHandler.END
+
+    if action == "gsheet_refresh":
+        user_data.pop("gsheet_sync_plan", None)
+        clear_runtime_confirmation_pending(context)
+        await wrap_edit(
             update,
-            f"⚠️ <b>GSheet refresh failed:</b> <code>{e}</code>",
-            parse_mode='HTML',
+            "⏳ <b>Refreshing GSheet cache...</b>",
+            parse_mode="HTML",
         )
+        try:
+            result = await _run_in_executor(dependencies.refresh_gsheet_cache)
+            await wrap_edit(
+                update,
+                _format_gsheet_cache_refresh_result(result),
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logging.error("[TG] gsheet_refresh failed: %s", e)
+            await wrap_edit(
+                update,
+                f"⚠️ <b>GSheet refresh failed:</b> <code>{escape(str(e))}</code>",
+                parse_mode="HTML",
+            )
+        user_data.pop("last_gsheet_msg_id", None)
+        return ConversationHandler.END
+
+    if action == "gsheet_toss_preview":
+        sync_service = dependencies.gsheet_sync_service
+        if sync_service is None:
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(
+                update,
+                "⚠️ <b>Toss sheet sync service is not configured.</b>",
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
+
+        await wrap_edit(
+            update,
+            "⏳ <b>Comparing Toss balances with Google Sheets...</b>",
+            parse_mode="HTML",
+        )
+        try:
+            preview = await _run_in_executor(sync_service.preview_toss_sync)
+        except Exception as e:
+            logging.error("[TG] gsheet_toss_preview failed: %s", e)
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(
+                update,
+                f"⚠️ <b>Sheet comparison failed:</b> <code>{escape(str(e))}</code>",
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
+
+        if not preview.success or preview.plan is None:
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(
+                update,
+                f"⚠️ <b>Sheet comparison failed:</b> <code>{escape(str(preview.error or 'unknown error'))}</code>",
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
+
+        plan = preview.plan
+        preview_text = format_gsheet_sync_preview(plan)
+        if not plan.has_changes:
+            user_data.pop("gsheet_sync_plan", None)
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(update, preview_text, parse_mode="HTML")
+            return ConversationHandler.END
+
+        user_data["gsheet_sync_plan"] = plan
+        mark_runtime_confirmation_pending(context, "gsheet_sync")
+        sent_msg = await wrap_edit(
+            update,
+            preview_text + get_pending_confirmation_warning(),
+            parse_mode="HTML",
+            reply_markup=build_gsheet_sync_confirm_keyboard(),
+        )
+        if sent_msg:
+            user_data["last_gsheet_msg_id"] = sent_msg.message_id
+        return GSHEET_CONFIRM
+
+    if action == "gsheet_toss_apply":
+        plan = user_data.pop("gsheet_sync_plan", None)
+        clear_runtime_confirmation_pending(context)
+        sync_service = dependencies.gsheet_sync_service
+        if plan is None or sync_service is None:
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(
+                update,
+                "⚠️ <b>Request expired.</b> Run /gsheet again.",
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
+
+        await wrap_edit(
+            update,
+            "⏳ <b>Updating Google Sheets...</b>",
+            parse_mode="HTML",
+        )
+        try:
+            apply_res = await _run_in_executor(sync_service.apply_toss_sync, plan)
+        except Exception as e:
+            logging.error("[TG] gsheet_toss_apply failed: %s", e)
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(
+                update,
+                f"⚠️ <b>Sheet update failed:</b> <code>{escape(str(e))}</code>",
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
+
+        if not apply_res.success:
+            user_data.pop("last_gsheet_msg_id", None)
+            await wrap_edit(
+                update,
+                f"⚠️ <b>Sheet update failed:</b> <code>{escape(str(apply_res.error or 'unknown error'))}</code>",
+                parse_mode="HTML",
+            )
+            return ConversationHandler.END
+
+        user_data.pop("last_gsheet_msg_id", None)
+        await wrap_edit(
+            update,
+            format_gsheet_sync_apply_result(plan, apply_res),
+            parse_mode="HTML",
+        )
+        return ConversationHandler.END
+
+    return GSHEET_MENU
+
+
+async def _gsheet_cancel_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handle /cancel during an active /gsheet menu session."""
+    user_data = cast(dict[Any, Any], context.user_data)
+    user_data.pop("gsheet_sync_plan", None)
+    user_data.pop("last_gsheet_msg_id", None)
+    clear_runtime_confirmation_pending(context)
+    await wrap_reply(update, "❌ <b>GSheet action cancelled.</b>", parse_mode="HTML")
+    return ConversationHandler.END
+
+
+async def _gsheet_timeout_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Expire idle /gsheet menu or confirmation sessions."""
+    logging.info("[TG] GSheet session timed out")
+    user_data = cast(dict[Any, Any], context.user_data)
+    user_data.pop("gsheet_sync_plan", None)
+    last_msg_id = user_data.pop("last_gsheet_msg_id", None)
+    clear_runtime_confirmation_pending(context)
+    await expire_conversation_message(last_msg_id, "⏳ <b>Session Expired.</b>")
+    return ConversationHandler.END
 
 
 class PortfolioCommandHandler:
@@ -401,6 +735,21 @@ class PortfolioCommandHandler:
     async def cmd_gsheet(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await _cmd_gsheet(self._dependencies, update, context)
 
+    async def handle_gsheet_callback(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
+        return await _handle_gsheet_callback(self._dependencies, update, context)
+
+    async def gsheet_cancel_handler(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
+        return await _gsheet_cancel_handler(update, context)
+
+    async def gsheet_timeout_handler(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ):
+        return await _gsheet_timeout_handler(update, context)
+
     def format_ticker_detail(self, ticker: str, data: dict, portfolio_data: dict) -> str:
         return format_ticker_detail(
             ticker, data, portfolio_data, self._dependencies.market_reader
@@ -436,8 +785,32 @@ def register_portfolio_handlers(
         per_message=False,
     )
 
+    gsheet_conv_handler = ConversationHandler(
+        entry_points=[CommandHandler("gsheet", handler.cmd_gsheet)],
+        states={
+            GSHEET_MENU: [
+                CallbackQueryHandler(
+                    handler.handle_gsheet_callback, pattern=r"^gsheet_"
+                )
+            ],
+            GSHEET_CONFIRM: [
+                CallbackQueryHandler(
+                    handler.handle_gsheet_callback, pattern=r"^gsheet_"
+                )
+            ],
+            ConversationHandler.TIMEOUT: [
+                TypeHandler(Update, handler.gsheet_timeout_handler)
+            ],
+        },
+        fallbacks=[
+            CommandHandler("cancel", handler.gsheet_cancel_handler)
+        ],
+        conversation_timeout=60,
+        per_message=False,
+    )
+
     app.add_handler(conv_handler)
-    app.add_handler(CommandHandler("gsheet", handler.cmd_gsheet))
+    app.add_handler(gsheet_conv_handler)
     app.add_handler(CommandHandler("portfolio_weight", handler.cmd_portfolio_weight))
     app.add_handler(CommandHandler("placed_orders", handler.cmd_placed_orders))
 
@@ -446,7 +819,7 @@ def get_portfolio_commands_desc() -> str:
     """Return Portfolio command descriptions for init message."""
     return (
         "/portfolio - Portfolio check (interactive)\n"
-        "/gsheet - Refresh cached GSheet data\n"
+        "/gsheet - GSheet menu (cache refresh / Toss sync)\n"
         "/portfolio_weight - Rebalancing suggestions\n"
         "/placed_orders - Show open orders"
     )
