@@ -13,5 +13,5 @@ dashboard Quotes panel (`Name|Ticker|Last(Vol)|Diff(Rate%)|Low~High|MyPnL%`).
   advances.
 - Compute live personal return (`MyPnL%`) via an injected `avg_price_provider`
   callback (backed in runtime wiring by `PortfolioAvgPriceCache`).
-- Emit `MKT` updates through `infrastructure.event_pipe.print_viewer()` and
+- Emit `MKT` updates through `infrastructure.event_bus.print_viewer()` and
   expose cached snapshots via `get_snapshots()` for instant web dashboard loads.

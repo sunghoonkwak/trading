@@ -55,13 +55,16 @@ class FakeSocket:
 
 @pytest.fixture(autouse=True)
 def reset_event_pipe(monkeypatch):
+    from infrastructure import event_bus
+
     event_pipe.stop_writer_thread()
     monkeypatch.setattr(event_pipe, "_socket_server", None)
     monkeypatch.setattr(event_pipe, "_client_socket", None)
     monkeypatch.setattr(event_pipe, "_pipe_connected", False)
     monkeypatch.setattr(event_pipe, "_writer_thread", None)
     monkeypatch.setattr(event_pipe, "_writer_running", False)
-    monkeypatch.setattr(event_pipe, "_web_broadcast_callback", None)
+    event_bus.set_web_broadcast_callback(None)
+    event_bus.set_ipc_sink(None)
     monkeypatch.setattr(event_pipe, "_last_write_warning", 0.0)
     monkeypatch.setattr(event_pipe, "_consecutive_failures", 0)
     monkeypatch.setattr(event_pipe, "_reset_scheduled", False)
@@ -69,6 +72,8 @@ def reset_event_pipe(monkeypatch):
     monkeypatch.setattr(event_pipe, "_write_queue", queue.Queue(maxsize=1000))
     yield
     event_pipe.stop_writer_thread()
+    event_bus.set_web_broadcast_callback(None)
+    event_bus.set_ipc_sink(None)
 
 
 def test_print_viewer_logs_and_forwards_visible_levels(monkeypatch):

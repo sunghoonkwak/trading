@@ -1,6 +1,7 @@
 """
-Unix domain socket IPC adapter for WebSocket log communication between main process and viewer.
-Uses async write queue to prevent blocking when Event Viewer is unresponsive.
+Unix domain socket IPC adapter for external terminal viewer communication.
+Uses an async write queue to prevent blocking when an external viewer is unresponsive.
+Web dashboard broadcast routing lives in ``infrastructure.event_bus``.
 """
 import logging
 import os
@@ -10,6 +11,8 @@ import threading
 import time
 from contextlib import suppress
 from typing import Optional
+
+from infrastructure import event_bus
 
 # Linux Unix Domain Socket
 SOCKET_PATH = '/tmp/kis_websocket_log.sock'
@@ -31,27 +34,19 @@ _writer_running = False
 _last_write_warning = 0.0  # Timestamp of last warning to avoid spam
 _consecutive_failures = 0  # Track consecutive write failures
 
-# Web broadcast callback (for web_server.py)
-_web_broadcast_callback = None
-
 
 def set_web_broadcast_callback(callback):
-    """Set callback function for web broadcast. Called by web_server.py."""
-    global _web_broadcast_callback
-    _web_broadcast_callback = callback
-    logging.info("[Pipe] Web broadcast callback registered")
+    """Delegate web broadcast registration to ``infrastructure.event_bus``."""
+    event_bus.set_web_broadcast_callback(callback)
 
 
 def print_viewer(msg_type, level, log, time_str=None):
-    """Log to file and send to separate terminal viewer via pipe."""
-    # Always log to file using standard logging
+    """Log to file and emit viewer events via ``send_log``."""
     if level == "ERROR":
         logging.error(log)
     else:
-        # INFO and DEBUG map to logging.debug
         logging.debug(log)
 
-    # Send to separate terminal viewer (only INFO/ERROR)
     if level in ["INFO", "ERROR"]:
         send_log(msg_type, log, time_str)
 
@@ -97,16 +92,9 @@ def wait_for_client():
         return False
 
 
-def send_log(msg_type: str, message: str, time_str: Optional[str] = None) -> bool:
-    """Send log message through socket. Non-blocking via queue."""
+def enqueue_pipe_message(msg_type: str, message: str) -> bool:
+    """Enqueue a message for the Unix domain socket writer without blocking."""
     global _last_write_warning
-
-    # Always try web broadcast first (works even without pipe connection)
-    if _web_broadcast_callback:
-        try:
-            _web_broadcast_callback(msg_type, message, time_str)
-        except Exception as e:
-            logging.debug(f"[Pipe] Web broadcast failed: {e}")
 
     if not _pipe_connected:
         return False
@@ -137,6 +125,12 @@ def send_log(msg_type: str, message: str, time_str: Optional[str] = None) -> boo
             return True
         except queue.Full:
             return False
+
+
+def send_log(msg_type: str, message: str, time_str: Optional[str] = None) -> bool:
+    """Broadcast via event bus and enqueue onto the Unix domain socket pipe."""
+    event_bus.broadcast_event(msg_type, message, time_str)
+    return enqueue_pipe_message(msg_type, message)
 
 
 def _do_write(msg_type: str, message: str) -> bool:

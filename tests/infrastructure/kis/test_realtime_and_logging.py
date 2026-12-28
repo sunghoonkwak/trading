@@ -10,8 +10,13 @@ sys.path.insert(0, str(SRC_DIR))
 
 
 def _load_event_handler(monkeypatch):
+    from infrastructure import text_format
+
     fake_infrastructure = types.ModuleType("infrastructure")
+    fake_infrastructure.text_format = text_format
     fake_kis = types.ModuleType("infrastructure.kis")
+    fake_event_bus = types.ModuleType("infrastructure.event_bus")
+    fake_event_bus.print_viewer = lambda *args, **kwargs: None
     fake_event_pipe = types.ModuleType("infrastructure.event_pipe")
     fake_event_pipe.print_viewer = lambda *args, **kwargs: None
     fake_display = types.ModuleType("infrastructure.display")
@@ -37,6 +42,7 @@ def _load_event_handler(monkeypatch):
     monkeypatch.setitem(sys.modules, "infrastructure", fake_infrastructure)
     monkeypatch.setitem(sys.modules, "infrastructure.kis", fake_kis)
     monkeypatch.setitem(sys.modules, "infrastructure.kis.market_codes", fake_kis_market_codes)
+    monkeypatch.setitem(sys.modules, "infrastructure.event_bus", fake_event_bus)
     monkeypatch.setitem(sys.modules, "infrastructure.event_pipe", fake_event_pipe)
     monkeypatch.setitem(sys.modules, "infrastructure.display", fake_display)
     monkeypatch.setitem(

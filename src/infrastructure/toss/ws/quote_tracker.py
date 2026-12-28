@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
-from infrastructure.event_pipe import print_viewer
+from infrastructure.event_bus import print_viewer
 from infrastructure.text_format import get_fixed_width
 from infrastructure.toss.auth import load_access_token
 from infrastructure.toss.rest.market_data import get_candles, get_prices, get_prices_batched

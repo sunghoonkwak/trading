@@ -24,7 +24,7 @@ except ImportError:
 
 import runtime_wiring
 from application.runtime_service import RuntimeCommandResult, RuntimeController
-from infrastructure import display, event_pipe, lock_manager, runtime_settings
+from infrastructure import display, event_bus, event_pipe, lock_manager, runtime_settings
 from infrastructure import trading_configuration as trading_config
 from infrastructure.logger import LogManager
 from infrastructure.runtime_settings import CONFIG_ROOT
@@ -220,6 +220,7 @@ class TradingSystem:
 
             # Pipe Server & WS Init
             if event_pipe.create_pipe_server():
+                event_bus.set_ipc_sink(event_pipe.enqueue_pipe_message)
                 def wait_client():
                     if event_pipe.wait_for_client(): event_pipe.start_writer_thread()
                 threading.Thread(target=wait_client, daemon=True).start()
@@ -330,7 +331,7 @@ class TradingSystem:
                 config_root=CONFIG_ROOT,
                 portfolio_reader=self._build_portfolio_service(),
                 runtime_is_running=self.is_trading_runtime_running,
-                event_pipe_module=event_pipe,
+                event_pipe_module=event_bus,
                 run_manual_order_report=self._run_manual_order_report,
                 get_quotes_state=self._get_quotes_state,
                 order_admin_coordinator=self._get_order_admin(),

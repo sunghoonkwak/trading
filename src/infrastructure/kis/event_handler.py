@@ -15,7 +15,7 @@ from domain.order_formatting import mask_order_id
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
-from infrastructure.event_pipe import print_viewer
+from infrastructure.event_bus import print_viewer
 from infrastructure.kis.constants import US_EXCHANGE_CODES
 from infrastructure.kis.market_codes import strip_market_prefix
 from infrastructure.kis.ws_parser import mask_dict_for_log

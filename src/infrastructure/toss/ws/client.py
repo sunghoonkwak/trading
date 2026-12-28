@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 import websockets
 
-from infrastructure.event_pipe import print_viewer
+from infrastructure.event_bus import print_viewer
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import (
     load_access_token,

@@ -1,8 +1,8 @@
 # Event Pipe (`src/infrastructure/event_pipe.py`)
 
-Provides Linux Unix Domain Socket IPC and web-broadcast dispatch so the main
-trading process can stream real-time events to external viewers and the web
-dashboard without blocking.
+Provides Linux Unix Domain Socket IPC for optional external terminal viewers
+without blocking. In-process viewer logging and FastAPI WebSocket dashboard
+broadcasting live in `src/infrastructure/event_bus.py`.
 
 ## Overview
 
