@@ -75,14 +75,16 @@ def test_order_sync_is_started_after_websocket_callback_returns(monkeypatch):
             return None
 
     monkeypatch.setattr(kis_event_handler, "Thread", FakeThread)
-    monkeypatch.setattr(kis_event_handler, "sync_open_orders", lambda: synced.append(True))
+    kis_event_handler.configure_open_order_syncer(lambda: synced.append(True))
+    try:
+        kis_event_handler._schedule_open_order_sync()
 
-    kis_event_handler._schedule_open_order_sync()
-
-    assert len(started) == 1
-    assert synced == []
-    started[0]._target()
-    assert synced == [True]
+        assert len(started) == 1
+        assert synced == []
+        started[0]._target()
+        assert synced == [True]
+    finally:
+        kis_event_handler.configure_open_order_syncer(None)
 
 
 def test_on_result_keeps_distinct_partial_fills(monkeypatch):
@@ -136,11 +138,7 @@ def test_domestic_order_parse_error_has_no_notification_side_effect(monkeypatch)
         unexpected_side_effect,
     )
     kis_event_handler.configure_notification_sender(unexpected_side_effect)
-    monkeypatch.setattr(
-        kis_event_handler,
-        "sync_open_orders",
-        unexpected_side_effect,
-    )
+    kis_event_handler.configure_open_order_syncer(unexpected_side_effect)
 
     row = pd.Series({"STCK_SHRN_ISCD": "005930"})
 

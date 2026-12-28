@@ -522,6 +522,10 @@ def configure_kis_runtime_adapters(
     configure_ws_state_publisher(publish_websocket_state)
     configure_event_handler(kis_event_handler.on_result)
 
+    configure_syncer = getattr(kis_event_handler, "configure_open_order_syncer", None)
+    if callable(configure_syncer):
+        configure_syncer(order_admin.sync_open_orders)
+
     if order_lifecycle_service is not None:
         configure_recorder = getattr(
             kis_event_handler, "configure_order_event_recorder", None

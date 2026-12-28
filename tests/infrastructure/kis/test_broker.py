@@ -205,11 +205,13 @@ def test_place_overseas_order_rejects_unknown_order_type(monkeypatch):
 
 def test_order_admin_fetches_open_orders_without_domestic_by_default(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     calls = {}
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: _FakeTREnv(),
     )
@@ -222,19 +224,19 @@ def test_order_admin_fetches_open_orders_without_domestic_by_default(monkeypatch
         return pd.DataFrame([{"odno": "US1"}])
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_domestic_order_endpoints",
         lambda: (_ for _ in ()).throw(
             AssertionError("domestic order endpoints must be disabled by default")
         ),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (fake_inquire_nccs_overseas, lambda **kwargs: None),
     )
 
-    monkeypatch.setattr(order_admin, "_fetch_toss_open_orders", lambda: pd.DataFrame())
+    monkeypatch.setattr(toss_order_admin, "fetch_toss_open_orders", lambda: pd.DataFrame())
 
     df, us_count, kr_count, toss_count = order_admin.fetch_open_orders()
 
@@ -246,6 +248,8 @@ def test_order_admin_fetches_open_orders_without_domestic_by_default(monkeypatch
 
 def test_order_admin_preserves_display_when_all_order_fetches_fail(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     cleared = []
 
@@ -253,9 +257,9 @@ def test_order_admin_preserves_display_when_all_order_fetches_fail(monkeypatch):
     monkeypatch.setenv("KIS_ENABLE_DOMESTIC", "false")
     monkeypatch.setattr(order_admin, "clear_order_states", lambda: cleared.append(True))
     monkeypatch.setattr(order_admin, "add_alert", lambda *args, **kwargs: None)
-    monkeypatch.setattr(order_admin, "_get_trenv", lambda: _FakeTREnv())
+    monkeypatch.setattr(kis_order_admin, "_get_trenv", lambda: _FakeTREnv())
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (
             lambda **kwargs: (_ for _ in ()).throw(RuntimeError("KIS unavailable")),
@@ -263,8 +267,8 @@ def test_order_admin_preserves_display_when_all_order_fetches_fail(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        order_admin,
-        "_fetch_toss_open_orders",
+        toss_order_admin,
+        "fetch_toss_open_orders",
         lambda: (_ for _ in ()).throw(RuntimeError("Toss unavailable")),
     )
 
@@ -274,25 +278,27 @@ def test_order_admin_preserves_display_when_all_order_fetches_fail(monkeypatch):
 
 def test_order_admin_skips_kis_open_orders_when_rest_api_disabled(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     monkeypatch.setenv("KIS_ENABLE_REST_API", "false")
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: (_ for _ in ()).throw(
             AssertionError("KIS auth must not be touched")
         ),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (_ for _ in ()).throw(
             AssertionError("KIS REST endpoints must not be loaded")
         ),
     )
     monkeypatch.setattr(
-        order_admin,
-        "_fetch_toss_open_orders",
+        toss_order_admin,
+        "fetch_toss_open_orders",
         lambda: pd.DataFrame([{"orderId": "toss-1", "symbol": "AAPL"}]),
     )
 
@@ -304,10 +310,11 @@ def test_order_admin_skips_kis_open_orders_when_rest_api_disabled(monkeypatch):
 
 def test_order_admin_blocks_kis_cancel_when_rest_api_disabled(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
 
     monkeypatch.setenv("KIS_ENABLE_REST_API", "false")
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: (_ for _ in ()).throw(
             AssertionError("KIS auth must not be touched")
@@ -326,21 +333,25 @@ def test_order_admin_blocks_kis_cancel_when_rest_api_disabled(monkeypatch):
 
 def test_order_admin_allows_toss_cancel_when_kis_rest_api_disabled(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     calls = {}
     monkeypatch.setenv("KIS_ENABLE_REST_API", "false")
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: (_ for _ in ()).throw(
             AssertionError("KIS auth must not be touched")
         ),
     )
-    monkeypatch.setattr(order_admin, "_get_toss_cancel_helpers", lambda: (
-        lambda: "access-token",
-        lambda access_token: 7,
+    monkeypatch.setattr(toss_order_admin.auth, "load_access_token", lambda: "access-token")
+    monkeypatch.setattr(toss_order_admin.account_cache, "get_default_account_seq", lambda _tok: 7)
+    monkeypatch.setattr(
+        toss_order_admin.toss_orders,
+        "cancel_order",
         lambda **kwargs: calls.update(kwargs) or {"orderId": "toss-order-1"},
-    ))
+    )
 
     result, message = order_admin.execute_manage_action(
         "TOSS",
@@ -355,12 +366,14 @@ def test_order_admin_allows_toss_cancel_when_kis_rest_api_disabled(monkeypatch):
 
 def test_order_admin_fetches_domestic_open_orders_when_enabled(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     calls = {}
 
     monkeypatch.setenv("KIS_ENABLE_DOMESTIC", "true")
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: _FakeTREnv(),
     )
@@ -370,16 +383,16 @@ def test_order_admin_fetches_domestic_open_orders_when_enabled(monkeypatch):
         return pd.DataFrame([{"odno": "KR1"}])
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_domestic_order_endpoints",
         lambda: (fake_inquire_psbl_rvsecncl, lambda **kwargs: None),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (lambda **kwargs: pd.DataFrame(), lambda **kwargs: None),
     )
-    monkeypatch.setattr(order_admin, "_fetch_toss_open_orders", lambda: pd.DataFrame())
+    monkeypatch.setattr(toss_order_admin, "fetch_toss_open_orders", lambda: pd.DataFrame())
 
     df, us_count, kr_count, toss_count = order_admin.fetch_open_orders()
 
@@ -390,27 +403,29 @@ def test_order_admin_fetches_domestic_open_orders_when_enabled(monkeypatch):
 
 def test_order_admin_fetches_open_orders_from_toss(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: _FakeTREnv(),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_domestic_order_endpoints",
         lambda: (_ for _ in ()).throw(
             AssertionError("domestic order endpoints must be disabled by default")
         ),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (lambda **kwargs: pd.DataFrame(), lambda **kwargs: None),
     )
     monkeypatch.setattr(
-        order_admin,
-        "_fetch_toss_open_orders",
+        toss_order_admin,
+        "fetch_toss_open_orders",
         lambda: pd.DataFrame([{"orderId": "toss-1", "symbol": "AAPL"}]),
     )
 
@@ -466,14 +481,17 @@ def test_kis_order_time():
 
 def test_order_admin_executes_toss_cancel_through_toss_endpoint(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     calls = {}
 
-    monkeypatch.setattr(order_admin, "_get_toss_cancel_helpers", lambda: (
-        lambda: "access-token",
-        lambda access_token: 7,
+    monkeypatch.setattr(toss_order_admin.auth, "load_access_token", lambda: "access-token")
+    monkeypatch.setattr(toss_order_admin.account_cache, "get_default_account_seq", lambda _tok: 7)
+    monkeypatch.setattr(
+        toss_order_admin.toss_orders,
+        "cancel_order",
         lambda **kwargs: calls.update(kwargs) or {"orderId": "toss-order-1"},
-    ))
+    )
 
     result, message = order_admin.execute_manage_action(
         "TOSS",
@@ -491,8 +509,8 @@ def test_order_admin_executes_toss_cancel_through_toss_endpoint(monkeypatch):
 
 
 def test_order_admin_fetches_all_paginated_toss_open_orders(monkeypatch):
-    from infrastructure import order_admin
     from infrastructure.toss import account_cache, auth
+    from infrastructure.toss import order_admin as toss_order_admin
     from infrastructure.toss.rest import orders as toss_orders
 
     seen_cursors = []
@@ -515,7 +533,7 @@ def test_order_admin_fetches_all_paginated_toss_open_orders(monkeypatch):
     monkeypatch.setattr(account_cache, "get_default_account_seq", lambda _t: 7)
     monkeypatch.setattr(toss_orders, "get_orders", fake_get_orders)
 
-    df = order_admin._fetch_toss_open_orders()
+    df = toss_order_admin.fetch_toss_open_orders()
 
     assert seen_cursors == [None, "cur-2"]
     assert list(df["orderId"]) == ["ord-1", "ord-2"]
@@ -524,16 +542,15 @@ def test_order_admin_fetches_all_paginated_toss_open_orders(monkeypatch):
 
 def test_order_admin_executes_toss_modify_for_us_and_kr_orders(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     us_calls = {}
+    monkeypatch.setattr(toss_order_admin.auth, "load_access_token", lambda: "access-token")
+    monkeypatch.setattr(toss_order_admin.account_cache, "get_default_account_seq", lambda _tok: 7)
     monkeypatch.setattr(
-        order_admin,
-        "_get_toss_modify_helpers",
-        lambda: (
-            lambda: "access-token",
-            lambda access_token: 7,
-            lambda **kwargs: us_calls.update(kwargs) or {"orderId": "us-mod-1"},
-        ),
+        toss_order_admin.toss_orders,
+        "modify_order",
+        lambda **kwargs: us_calls.update(kwargs) or {"orderId": "us-mod-1"},
     )
 
     res_us, msg_us = order_admin.execute_manage_action(
@@ -555,13 +572,9 @@ def test_order_admin_executes_toss_modify_for_us_and_kr_orders(monkeypatch):
 
     kr_calls = {}
     monkeypatch.setattr(
-        order_admin,
-        "_get_toss_modify_helpers",
-        lambda: (
-            lambda: "access-token",
-            lambda access_token: 7,
-            lambda **kwargs: kr_calls.update(kwargs) or {"orderId": "kr-mod-1"},
-        ),
+        toss_order_admin.toss_orders,
+        "modify_order",
+        lambda **kwargs: kr_calls.update(kwargs) or {"orderId": "kr-mod-1"},
     )
     res_kr, msg_kr = order_admin.execute_manage_action(
         "TOSS",
@@ -618,16 +631,17 @@ def test_order_admin_formats_toss_opg_and_moc_labels():
 
 def test_order_admin_executes_overseas_cancel_through_kis_endpoint(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
 
     calls = {}
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: _FakeTREnv(),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_domestic_order_endpoints",
         lambda: (_ for _ in ()).throw(
             AssertionError("domestic order endpoints are not needed for US cancel")
@@ -639,7 +653,7 @@ def test_order_admin_executes_overseas_cancel_through_kis_endpoint(monkeypatch):
         return pd.DataFrame([{"result": "ok"}]), "ok"
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (lambda **kwargs: None, fake_order_rvsecncl_overseas),
     )
@@ -660,17 +674,18 @@ def test_order_admin_executes_overseas_cancel_through_kis_endpoint(monkeypatch):
 
 def test_order_admin_executes_domestic_cancel_through_kis_endpoint(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.kis import order_admin as kis_order_admin
 
     calls = {}
 
     monkeypatch.setenv("KIS_ENABLE_DOMESTIC", "true")
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_trenv",
         lambda: _FakeTREnv(),
     )
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_overseas_order_endpoints",
         lambda: (_ for _ in ()).throw(
             AssertionError("overseas order endpoints are not needed for KR cancel")
@@ -682,7 +697,7 @@ def test_order_admin_executes_domestic_cancel_through_kis_endpoint(monkeypatch):
         return pd.DataFrame([{"result": "ok"}]), "ok"
 
     monkeypatch.setattr(
-        order_admin,
+        kis_order_admin,
         "_get_domestic_order_endpoints",
         lambda: (lambda **kwargs: None, fake_order_rvsecncl),
     )
@@ -1650,19 +1665,18 @@ def test_kis_same_day_expiration_respects_loc_regular_and_after_market_close():
 
 def test_order_admin_notifies_order_modified_callback_on_toss_modify(monkeypatch):
     from infrastructure import order_admin
+    from infrastructure.toss import order_admin as toss_order_admin
 
     linked = []
     order_admin.configure_order_modified_callback(
         lambda broker, old_id, new_id: linked.append((broker, old_id, new_id))
     )
+    monkeypatch.setattr(toss_order_admin.auth, "load_access_token", lambda: "token")
+    monkeypatch.setattr(toss_order_admin.account_cache, "get_default_account_seq", lambda _tok: 7)
     monkeypatch.setattr(
-        order_admin,
-        "_get_toss_modify_helpers",
-        lambda: (
-            lambda: "token",
-            lambda _tok: 7,
-            lambda **_kw: {"orderId": "toss-new-2"},
-        ),
+        toss_order_admin.toss_orders,
+        "modify_order",
+        lambda **_kw: {"orderId": "toss-new-2"},
     )
     try:
         res, err = order_admin.execute_manage_action(

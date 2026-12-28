@@ -19,13 +19,13 @@ from infrastructure.event_pipe import print_viewer
 from infrastructure.kis.constants import US_EXCHANGE_CODES
 from infrastructure.kis.market_codes import strip_market_prefix
 from infrastructure.kis.ws_parser import mask_dict_for_log
-from infrastructure.order_admin import sync_open_orders
 from infrastructure.text_format import format_number, get_fixed_width
 
 _MAX_RECENT_ORDER_EVENTS = 1_000
 _recent_order_events: OrderedDict[tuple[str, ...], None] = OrderedDict()
 _notification_sender = None
 _order_event_recorder = None
+_open_order_syncer = None
 _order_sync_lock = Lock()
 _order_sync_running = False
 
@@ -48,6 +48,12 @@ def configure_order_event_recorder(recorder) -> None:
     """Inject strategy-order lifecycle recorder for KIS WebSocket order events."""
     global _order_event_recorder
     _order_event_recorder = recorder
+
+
+def configure_open_order_syncer(syncer) -> None:
+    """Inject cross-broker open-order synchronization for KIS order events."""
+    global _open_order_syncer
+    _open_order_syncer = syncer
 
 
 def _record_order_event(
@@ -103,7 +109,8 @@ def _send_notification(message: str) -> None:
 def _run_open_order_sync() -> None:
     global _order_sync_running
     try:
-        sync_open_orders()
+        if _open_order_syncer is not None:
+            _open_order_syncer()
     except Exception as error:
         logging.error("[KIS] Open-order sync failed: %s", error)
     finally:
