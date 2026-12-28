@@ -4,17 +4,8 @@
 import logging
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
-from application.portfolio_retrieval_service import PortfolioRetrievalService
-from domain.portfolio.scope import PORTFOLIO_SCOPE_ALL, empty_portfolio_source
+from domain.portfolio.scope import empty_portfolio_source
 from infrastructure.portfolio.kis_source import fetch_kis_portfolio_source
-
-
-class IntegratedPortfolioSource:
-    """Application-facing adapter for KIS, Toss, and GSheet portfolio data."""
-
-    def fetch(self, *, scope: str) -> Dict[str, Any]:
-        return get_integrated_portfolio(scope=scope)
-
 
 _empty_source = empty_portfolio_source
 
@@ -141,23 +132,3 @@ def send_telegram_warning(message: str) -> None:
             _warning_notifier(message)
         except Exception as error:
             logging.warning("[Portfolio] Telegram warning failed: %s", error)
-
-
-def _build_portfolio_retrieval_service() -> PortfolioRetrievalService:
-    from infrastructure.toss.portfolio import TOSS_ACCOUNT_KEY
-
-    return PortfolioRetrievalService(
-        fetch_kis=fetch_kis_portfolio_source,
-        fetch_toss=fetch_toss_portfolio_source,
-        get_cached_gsheet=get_cached_gsheet_portfolio,
-        fetch_toss_exchange_rate=fetch_toss_exchange_rate,
-        fetch_toss_prices=fetch_toss_prices,
-        publish_alert=_publish_alert,
-        publish_warning=send_telegram_warning,
-        toss_account_key=TOSS_ACCOUNT_KEY,
-    )
-
-
-def get_integrated_portfolio(scope: str = PORTFOLIO_SCOPE_ALL) -> Dict[str, Any]:
-    """Fetch portfolio data through the single application merge policy."""
-    return _build_portfolio_retrieval_service().fetch(scope=scope)

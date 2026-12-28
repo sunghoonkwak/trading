@@ -68,7 +68,7 @@ def test_data_service_toss_scope_filters_toss_account(monkeypatch):
 
 
 def test_portfolio_composition_passes_scope_to_sources_without_worker_dispatch():
-    from infrastructure.portfolio import composition
+    from application.portfolio_service import PortfolioService
 
     captured = {}
 
@@ -77,16 +77,14 @@ def test_portfolio_composition_passes_scope_to_sources_without_worker_dispatch()
             captured["scope"] = scope
             raise RuntimeError("stop after request")
 
-    service = composition.build_portfolio_service(
-        composition.PortfolioServiceDependencies(
-            is_kis_ready=lambda: True,
-            portfolio_source=Source(),
-            save_portfolio=lambda _value: None,
-            load_weights=lambda: {},
-            calculate_targets=lambda *_args: ({}, None, None),
-            fear_and_greed=lambda: 50,
-            publish_alert=lambda _message, _level: None,
-        )
+    service = PortfolioService(
+        is_kis_ready=lambda: True,
+        portfolio_source=Source(),
+        save_portfolio=lambda _value: None,
+        load_weights=lambda: {},
+        calculate_targets=lambda *_args: ({}, None, None),
+        fear_and_greed=lambda: 50,
+        publish_alert=lambda _message, _level: None,
     )
 
     try:

@@ -77,23 +77,9 @@ def configure_kis_portfolio_source(*, display_module: Any, trading_config: Any) 
     configure_serialized_operations(WorkerSerializedKisOperations())
 
 
-def build_portfolio_service(
-    *,
-    config_root: str,
-    display_module: Any,
-    trading_config: Any,
-) -> Any:
-    """Compose the portfolio use case from runtime adapters."""
+def build_portfolio_retrieval_service(*, publish_alert: Callable[[str, str], None]) -> Any:
+    """Compose the application portfolio retrieval service from infrastructure sources."""
     from application.portfolio_retrieval_service import PortfolioRetrievalService
-    from domain.portfolio.weights import calculate_target_weights
-    from infrastructure.config import ConfigFile, load_json, save_json
-    from infrastructure.market_signals import get_fear_and_greed
-    from infrastructure.portfolio.composition import (
-        PortfolioServiceDependencies,
-    )
-    from infrastructure.portfolio.composition import (
-        build_portfolio_service as compose_portfolio_service,
-    )
     from infrastructure.portfolio.integration import (
         fetch_toss_exchange_rate,
         fetch_toss_portfolio_source,
@@ -102,35 +88,50 @@ def build_portfolio_service(
         send_telegram_warning,
     )
     from infrastructure.portfolio.kis_source import fetch_kis_portfolio_source
-    from infrastructure.system_state import is_kis_ready
     from infrastructure.toss.portfolio import TOSS_ACCOUNT_KEY
+
+    return PortfolioRetrievalService(
+        fetch_kis=fetch_kis_portfolio_source,
+        fetch_toss=fetch_toss_portfolio_source,
+        get_cached_gsheet=get_cached_gsheet_portfolio,
+        fetch_toss_exchange_rate=fetch_toss_exchange_rate,
+        fetch_toss_prices=fetch_toss_prices,
+        publish_alert=publish_alert,
+        publish_warning=send_telegram_warning,
+        toss_account_key=TOSS_ACCOUNT_KEY,
+    )
+
+
+def build_portfolio_service(
+    *,
+    config_root: str,
+    display_module: Any,
+    trading_config: Any,
+) -> Any:
+    """Compose the portfolio use case from runtime adapters."""
+    from application.portfolio_service import PortfolioService
+    from domain.portfolio.weights import calculate_target_weights
+    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.market_signals import get_fear_and_greed
+    from infrastructure.system_state import is_kis_ready
 
     configure_gsheet_source(config_root)
     configure_kis_portfolio_source(
         display_module=display_module,
         trading_config=trading_config,
     )
-    portfolio_source = PortfolioRetrievalService(
-        fetch_kis=fetch_kis_portfolio_source,
-        fetch_toss=fetch_toss_portfolio_source,
-        get_cached_gsheet=get_cached_gsheet_portfolio,
-        fetch_toss_exchange_rate=fetch_toss_exchange_rate,
-        fetch_toss_prices=fetch_toss_prices,
+    portfolio_source = build_portfolio_retrieval_service(
         publish_alert=display_module.add_alert,
-        publish_warning=send_telegram_warning,
-        toss_account_key=TOSS_ACCOUNT_KEY,
     )
-    return compose_portfolio_service(
-        PortfolioServiceDependencies(
-            is_kis_ready=is_kis_ready,
-            is_kis_rest_enabled=trading_config.is_kis_rest_api_enabled,
-            portfolio_source=portfolio_source,
-            save_portfolio=lambda value: save_json(ConfigFile.PORTFOLIO, value),
-            load_weights=lambda: load_json(ConfigFile.PORTFOLIO_WEIGHTS),
-            calculate_targets=calculate_target_weights,
-            fear_and_greed=get_fear_and_greed,
-            publish_alert=display_module.add_alert,
-        )
+    return PortfolioService(
+        is_kis_ready=is_kis_ready,
+        is_kis_rest_enabled=trading_config.is_kis_rest_api_enabled,
+        portfolio_source=portfolio_source,
+        save_portfolio=lambda value: save_json(ConfigFile.PORTFOLIO, value),
+        load_weights=lambda: load_json(ConfigFile.PORTFOLIO_WEIGHTS),
+        calculate_targets=calculate_target_weights,
+        fear_and_greed=get_fear_and_greed,
+        publish_alert=display_module.add_alert,
     )
 
 
@@ -213,6 +214,10 @@ def build_telegram_init_kwargs(
 ) -> dict[str, Any]:
     """Assemble explicit Telegram adapter dependencies."""
     from application.gsheet_sync_service import GsheetSyncService
+    from application.portfolio_weight_service import (
+        WeightDiffDependencies,
+        get_weight_diffs,
+    )
     from application.strategy_execution import normalize_strategy_history_date
     from domain.portfolio.weights import get_cash_weight
     from infrastructure import market_data, market_signals, order_admin
@@ -221,10 +226,7 @@ def build_telegram_init_kwargs(
     from infrastructure.gsheet import apply_cell_updates, fetch_sync_rows
     from infrastructure.portfolio import refresh_gsheet_cache
     from infrastructure.portfolio.integration import fetch_toss_portfolio_source
-    from infrastructure.portfolio.weight_diffs import (
-        WeightDiffDependencies,
-        get_weight_diffs,
-    )
+    from infrastructure.runtime_settings import DEFAULT_USD_KRW_EXCHANGE_RATE
     from interfaces.telegram.memo import MemoStore
     from interfaces.telegram.portfolio import PortfolioCommandDependencies
     from interfaces.telegram.strategy import StrategyCommandDependencies
@@ -246,6 +248,7 @@ def build_telegram_init_kwargs(
                     get_cash_weight=get_cash_weight,
                     get_fear_and_greed=market_signals.get_fear_and_greed,
                     fetch_price=market_data.fetch_price,
+                    default_exchange_rate=DEFAULT_USD_KRW_EXCHANGE_RATE,
                 ),
             ),
             refresh_gsheet_cache=refresh_gsheet_cache,

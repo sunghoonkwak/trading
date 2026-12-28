@@ -17,6 +17,23 @@ def reset_gsheet_cache():
     portfolio_integration.configure_alert_publisher(None)
 
 
+def _get_integrated_portfolio(scope: str = "all"):
+    from application.portfolio_retrieval_service import PortfolioRetrievalService
+    from infrastructure.portfolio import integration as portfolio_integration
+    from infrastructure.toss.portfolio import TOSS_ACCOUNT_KEY
+
+    return PortfolioRetrievalService(
+        fetch_kis=portfolio_integration.fetch_kis_portfolio_source,
+        fetch_toss=portfolio_integration.fetch_toss_portfolio_source,
+        get_cached_gsheet=portfolio_integration.get_cached_gsheet_portfolio,
+        fetch_toss_exchange_rate=portfolio_integration.fetch_toss_exchange_rate,
+        fetch_toss_prices=portfolio_integration.fetch_toss_prices,
+        publish_alert=portfolio_integration._publish_alert,
+        publish_warning=portfolio_integration.send_telegram_warning,
+        toss_account_key=TOSS_ACCOUNT_KEY,
+    ).fetch(scope=scope)
+
+
 def test_data_integration_skips_gsheet_and_toss_for_kis_scope(monkeypatch):
     from infrastructure.portfolio import integration as portfolio_integration
     from infrastructure.toss import portfolio as toss_portfolio
@@ -49,7 +66,7 @@ def test_data_integration_skips_gsheet_and_toss_for_kis_scope(monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("Toss must be skipped")),
     )
 
-    result = portfolio_integration.get_integrated_portfolio(scope="kis")
+    result = _get_integrated_portfolio(scope="kis")
 
     assert "owners" not in result
     assert result["accounts"] == [
@@ -61,7 +78,10 @@ def test_data_integration_skips_gsheet_and_toss_for_kis_scope(monkeypatch):
 
 
 def test_data_integration_delegates_merge_policy_to_application_service(monkeypatch):
+    import runtime_wiring
+    from application import portfolio_retrieval_service
     from infrastructure.portfolio import integration as portfolio_integration
+    from infrastructure.portfolio import kis_source
 
     calls = []
 
@@ -73,15 +93,16 @@ def test_data_integration_delegates_merge_policy_to_application_service(monkeypa
             return {"scope": scope}
 
     monkeypatch.setattr(
-        portfolio_integration,
+        portfolio_retrieval_service,
         "PortfolioRetrievalService",
         FakePortfolioRetrievalService,
     )
 
-    assert portfolio_integration.get_integrated_portfolio(scope="toss") == {
-        "scope": "toss"
-    }
-    assert calls[0]["fetch_kis"] is portfolio_integration.fetch_kis_portfolio_source
+    service = runtime_wiring.build_portfolio_retrieval_service(
+        publish_alert=lambda _msg, _level: None
+    )
+    assert service.fetch(scope="toss") == {"scope": "toss"}
+    assert calls[0]["fetch_kis"] is kis_source.fetch_kis_portfolio_source
     assert calls[0]["fetch_toss"] is portfolio_integration.fetch_toss_portfolio_source
 
 
@@ -165,7 +186,7 @@ def test_data_integration_fetches_only_toss_for_toss_scope(monkeypatch):
         lambda: (1375.0, None),
     )
 
-    result = portfolio_integration.get_integrated_portfolio(scope="toss")
+    result = _get_integrated_portfolio(scope="toss")
 
     assert [account["name"] for account in result["accounts"]] == ["토스"]
     assert [holding["ticker"] for holding in result["holdings"]] == ["AAPL"]
@@ -195,7 +216,7 @@ def test_data_integration_does_not_use_gsheet_fallback_for_toss_scope(monkeypatc
         lambda: (_ for _ in ()).throw(RuntimeError("Toss unavailable")),
     )
 
-    result = portfolio_integration.get_integrated_portfolio(scope="toss")
+    result = _get_integrated_portfolio(scope="toss")
 
     assert result["accounts"] == []
     assert result["holdings"] == []
@@ -261,8 +282,8 @@ def test_data_integration_reuses_cached_gsheet_source(monkeypatch):
     monkeypatch.setattr(portfolio_integration, "fetch_toss_prices", lambda tickers: {})
     monkeypatch.setattr(portfolio_integration, "send_telegram_warning", lambda message: None)
 
-    first = portfolio_integration.get_integrated_portfolio()
-    second = portfolio_integration.get_integrated_portfolio()
+    first = _get_integrated_portfolio()
+    second = _get_integrated_portfolio()
 
     assert calls == ["fetch"]
     assert [holding["ticker"] for holding in first["holdings"]] == ["005930"]
@@ -421,7 +442,7 @@ def test_data_integration_merges_kis_and_gsheet_sources(monkeypatch):
         lambda tickers: {"005930": 72000.0},
     )
 
-    result = portfolio_integration.get_integrated_portfolio()
+    result = _get_integrated_portfolio()
 
     assert [account["name"] for account in result["accounts"]] == [
         "한국투자증권",
@@ -506,7 +527,7 @@ def test_data_integration_sets_missing_gsheet_prices_to_zero_and_notifies(monkey
         lambda message: notifications.append(message),
     )
 
-    result = portfolio_integration.get_integrated_portfolio()
+    result = _get_integrated_portfolio()
 
     assert result["holdings"][0]["cur_price"] == 0.0
     assert notifications == [
@@ -628,7 +649,7 @@ def test_data_integration_replaces_toss_gsheet_account_with_api(monkeypatch):
         lambda tickers: {"005930": 72000.0},
     )
 
-    result = portfolio_integration.get_integrated_portfolio()
+    result = _get_integrated_portfolio()
 
     assert [account["name"] for account in result["accounts"]] == ["ISA", "토스"]
     assert {holding["ticker"] for holding in result["holdings"]} == {"005930", "AAPL"}
@@ -706,7 +727,7 @@ def test_data_integration_keeps_gsheet_toss_when_toss_api_fails(monkeypatch):
         lambda tickers: {"QQQM": 123.45},
     )
 
-    result = portfolio_integration.get_integrated_portfolio()
+    result = _get_integrated_portfolio()
 
     assert [holding["ticker"] for holding in result["holdings"]] == ["QQQM"]
     assert result["holdings"][0]["cur_price"] == 123.45

@@ -173,7 +173,7 @@ def test_extreme_fear_leverage_allocation_still_applies():
 
 
 def test_weight_diffs_merge_non_bonds_group_constituents():
-    from infrastructure.portfolio import weight_diffs
+    from application import portfolio_weight_service as weight_diffs
 
     dependencies = weight_diffs.WeightDiffDependencies(
         get_portfolio_data=lambda scope="all": {
@@ -224,7 +224,7 @@ def test_weight_diffs_merge_non_bonds_group_constituents():
 
 
 def test_weight_diffs_exclude_bonds_group_and_count_it_as_cash():
-    from infrastructure.portfolio import weight_diffs
+    from application import portfolio_weight_service as weight_diffs
 
     config = {
         "cash_strategy": {"min": 0.1, "mid": 0.2, "max": 0.3},
@@ -285,7 +285,7 @@ def test_weight_diffs_exclude_bonds_group_and_count_it_as_cash():
 
 
 def test_weight_diffs_include_group_value_and_main_ticker_trade_qty():
-    from infrastructure.portfolio import weight_diffs
+    from application import portfolio_weight_service as weight_diffs
 
     config = {
         "cash_strategy": {"min": 0.1, "mid": 0.2, "max": 0.3},
@@ -337,7 +337,7 @@ def test_weight_diffs_include_group_value_and_main_ticker_trade_qty():
 
 
 def test_weight_diffs_uses_default_cash_strategy_and_exchange_rate_on_fallback():
-    from infrastructure.portfolio import weight_diffs
+    from application import portfolio_weight_service as weight_diffs
 
     portfolio = {
         "merged_data": {

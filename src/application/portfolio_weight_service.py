@@ -1,4 +1,5 @@
-"""Portfolio-weight calculation adapter used by Telegram composition."""
+"""Application use case for group-aware portfolio weight differences."""
+
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Tuple
 
@@ -7,18 +8,20 @@ from domain.portfolio.weights import (
     calculate_current_group_weights,
     extract_weight_groups,
 )
-from infrastructure.runtime_settings import DEFAULT_USD_KRW_EXCHANGE_RATE
+
+DEFAULT_FALLBACK_EXCHANGE_RATE = 1500.0
 
 
 @dataclass(frozen=True)
 class WeightDiffDependencies:
-    """Concrete collaborators supplied by the composition root."""
+    """Collaborators supplied by the composition root."""
 
     get_portfolio_data: Callable[[str], Dict[str, Any]]
     load_weights: Callable[[], Dict[str, Any]]
     get_cash_weight: Callable[[Any, Dict[str, Any]], float]
     get_fear_and_greed: Callable[[], Any]
     fetch_price: Callable[[str], float]
+    default_exchange_rate: float = DEFAULT_FALLBACK_EXCHANGE_RATE
 
 
 def get_weight_diffs(
@@ -30,7 +33,7 @@ def get_weight_diffs(
     merged = portfolio.get("merged_data", {})
     total_usd = portfolio.get("total_value_usd", 0.0)
     targets = portfolio.get("targets", {})
-    ex_rate = portfolio.get("exchange_rate") or DEFAULT_USD_KRW_EXCHANGE_RATE
+    ex_rate = portfolio.get("exchange_rate") or dependencies.default_exchange_rate
     try:
         config = dependencies.load_weights() or {}
         group_info = extract_weight_groups(config)

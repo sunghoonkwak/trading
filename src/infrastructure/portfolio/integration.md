@@ -1,10 +1,11 @@
 # Portfolio infrastructure integration
 
-`integration.py` provides KIS, Toss, and Google Sheets source adapters to
-`application.portfolio_retrieval_service.PortfolioRetrievalService`. The
-application service owns source selection, price completion, and normalized
-portfolio merging. This module retains forwarding functions for the established
-Google Sheets cache refresh and test seams.
+`integration.py` provides KIS, Toss, and Google Sheets source adapter functions
+injected into `application.portfolio_retrieval_service.PortfolioRetrievalService`
+by `src/runtime_wiring.py`. The application service owns source selection, price
+completion, and normalized portfolio merging. This module stays free of
+application-service assembly and retains forwarding functions for Google Sheets
+cache refresh and test seams.
 
 The adapter preserves partial-error metadata and notification behavior. Local
 alert publication and optional Telegram warnings are injected from `main.py`,
