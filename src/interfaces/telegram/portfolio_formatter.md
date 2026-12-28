@@ -11,3 +11,6 @@ Telegram HTML presentation helpers for portfolio and open-order responses:
   per-ticker holdings, P&L, weights, and fallback market prices.
 - `format_placed_orders()`: groups KIS US/KR and Toss open orders by broker,
   ticker, and buy/sell side.
+- `format_gsheet_sync_preview()`, `format_gsheet_sync_apply_result()`, and
+  `format_gsheet_cache_refresh_result()`: format `/gsheet` cache refresh and
+  Toss-to-GSheet preview/apply messages.

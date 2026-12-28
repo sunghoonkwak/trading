@@ -3,7 +3,6 @@
 
 import asyncio
 import logging
-import time
 from typing import Optional
 
 from telegram import Update
@@ -14,12 +13,15 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
-    TypeHandler,
     filters,
 )
 
 from application.runtime_service import RuntimeController
 
+from .guards import (
+    clear_runtime_confirmation_pending,
+    is_runtime_confirmation_pending,
+)
 from .utils import wrap_reply
 
 RUNTIME_COMMANDS = {"system_on", "system_off", "system_status"}
@@ -40,71 +42,17 @@ RUNTIME_CALLBACK_PREFIXES = (
     "reb_",
     "clear_strategy_history_",
 )
-PENDING_CONFIRMATION_KEY = "runtime_confirmation_pending"
-PENDING_CONFIRMATION_EXPIRES_AT_KEY = "runtime_confirmation_expires_at"
-DEFAULT_CONFIRMATION_TIMEOUT_SECONDS = 60.0
 
-
-def mark_runtime_confirmation_pending(
-    context: ContextTypes.DEFAULT_TYPE,
-    label: str,
-    *,
-    timeout_seconds: float = DEFAULT_CONFIRMATION_TIMEOUT_SECONDS,
-    now: Optional[float] = None,
-):
-    user_data = getattr(context, "user_data", None)
-    if user_data is not None:
-        current = time.monotonic() if now is None else now
-        user_data[PENDING_CONFIRMATION_KEY] = label
-        user_data[PENDING_CONFIRMATION_EXPIRES_AT_KEY] = current + float(
-            timeout_seconds
-        )
-
-
-def clear_runtime_confirmation_pending(context: ContextTypes.DEFAULT_TYPE):
-    user_data = getattr(context, "user_data", None)
-    if user_data is not None:
-        user_data.pop(PENDING_CONFIRMATION_KEY, None)
-        user_data.pop(PENDING_CONFIRMATION_EXPIRES_AT_KEY, None)
-
-
-def is_runtime_confirmation_pending(
-    context: ContextTypes.DEFAULT_TYPE,
-    *,
-    now: Optional[float] = None,
-) -> bool:
-    user_data = getattr(context, "user_data", None)
-    if not user_data or not user_data.get(PENDING_CONFIRMATION_KEY):
-        return False
-
-    expires_at = user_data.get(PENDING_CONFIRMATION_EXPIRES_AT_KEY)
-    if expires_at is not None:
-        current = time.monotonic() if now is None else now
-        if current >= expires_at:
-            clear_runtime_confirmation_pending(context)
-            return False
-    return True
-
-
-async def block_unauthorized_chat(
-    allowed_chat_id: Optional[str],
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-    """Fail-closed guard rejecting updates outside the configured Telegram chat."""
-    expected = str(allowed_chat_id).strip() if allowed_chat_id is not None else ""
-    chat = getattr(update, "effective_chat", None)
-    actual_id = getattr(chat, "id", None)
-    if not expected or actual_id is None or str(actual_id).strip() != expected:
-        logging.warning("[TG] Rejected update from unauthorized chat")
-        raise ApplicationHandlerStop
-
-
-def get_pending_confirmation_warning() -> str:
-    return (
-        "\n\n⚠️ 확인 버튼이 활성화된 동안에는 /system_off 를 먼저 실행할 수 없습니다. "
-        "실행 또는 취소를 먼저 선택하세요."
-    )
+_DEFAULT_RUNTIME_PORTFOLIO_DESC = (
+    "/portfolio - Portfolio check (interactive)\n"
+    "/gsheet - GSheet menu (cache refresh / Toss sync)\n"
+    "/portfolio_weight - Rebalancing suggestions\n"
+    "/placed_orders - Show open orders"
+)
+_DEFAULT_RUNTIME_MEMO_DESC = (
+    "/memo - View recent memos (1 week)\n"
+    "Send any text - Add memo"
+)
 
 
 def get_initial_control_guide() -> str:
@@ -123,22 +71,30 @@ def get_runtime_control_guide() -> str:
     )
 
 
-def get_runtime_on_guide() -> str:
-    from interfaces.telegram.portfolio import get_portfolio_commands_desc
-
-    from .memo import get_memo_commands_desc
-
-    port_desc = get_portfolio_commands_desc().strip()
-    memo_desc = get_memo_commands_desc().strip()
+def get_runtime_on_guide(
+    *,
+    portfolio_desc: Optional[str] = None,
+    memo_desc: Optional[str] = None,
+) -> str:
+    port_text = (
+        portfolio_desc.strip()
+        if portfolio_desc is not None
+        else _DEFAULT_RUNTIME_PORTFOLIO_DESC
+    )
+    memo_text = (
+        memo_desc.strip()
+        if memo_desc is not None
+        else _DEFAULT_RUNTIME_MEMO_DESC
+    )
     return (
         "Commands:\n"
         f"{get_runtime_control_guide()}\n\n"
-        f"{port_desc}\n\n"
+        f"{port_text}\n\n"
         "/strategy - RAOEO & VA Strategies\n"
         "/clear_strategy_history [date] - Clear strategy history for retest\n"
         "/rebalance - TQQQ+SCHD Rebalancing\n\n"
         "/daily_report [date] - View past reports\n"
-        f"{memo_desc}"
+        f"{memo_text}"
     )
 
 
@@ -201,6 +157,8 @@ async def cmd_system_on(
     controller: RuntimeController,
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
+    *,
+    runtime_on_guide: Optional[str] = None,
 ):
     logging.info("[TG] /system_on from user")
     await wrap_reply(
@@ -210,9 +168,10 @@ async def cmd_system_on(
     )
     result = await asyncio.to_thread(controller.start)
     if result.success:
+        guide = runtime_on_guide if runtime_on_guide is not None else get_runtime_on_guide()
         await wrap_reply(
             update,
-            f"✅ <b>{result.message}</b>\n\n{get_runtime_on_guide()}",
+            f"✅ <b>{result.message}</b>\n\n{guide}",
             parse_mode="HTML",
         )
     else:
@@ -254,14 +213,20 @@ async def cmd_system_status(
     controller: RuntimeController,
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
+    *,
+    runtime_on_guide: Optional[str] = None,
 ):
     logging.info("[TG] /system_status from user")
     is_running = controller.is_running()
     status = "ON" if is_running else "OFF"
+    guide = (
+        (runtime_on_guide if runtime_on_guide is not None else get_runtime_on_guide())
+        if is_running
+        else get_initial_control_guide()
+    )
     await wrap_reply(
         update,
-        f"🧭 <b>Trading runtime:</b> <code>{status}</code>\n\n"
-        f"{get_runtime_on_guide() if is_running else get_initial_control_guide()}",
+        f"🧭 <b>Trading runtime:</b> <code>{status}</code>\n\n{guide}",
         parse_mode="HTML",
     )
 
@@ -269,8 +234,14 @@ async def cmd_system_status(
 class RuntimeCommandHandler:
     """Telegram runtime-control handlers with one explicit controller."""
 
-    def __init__(self, controller: RuntimeController):
+    def __init__(
+        self,
+        controller: RuntimeController,
+        *,
+        runtime_on_guide: Optional[str] = None,
+    ):
         self._controller = controller
+        self._runtime_on_guide = runtime_on_guide
 
     async def block_runtime_commands_when_off(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -283,28 +254,32 @@ class RuntimeCommandHandler:
         return await block_runtime_callbacks_when_off(self._controller, update, context)
 
     async def cmd_system_on(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        return await cmd_system_on(self._controller, update, context)
+        return await cmd_system_on(
+            self._controller,
+            update,
+            context,
+            runtime_on_guide=self._runtime_on_guide,
+        )
 
     async def cmd_system_off(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await cmd_system_off(self._controller, update, context)
 
     async def cmd_system_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        return await cmd_system_status(self._controller, update, context)
+        return await cmd_system_status(
+            self._controller,
+            update,
+            context,
+            runtime_on_guide=self._runtime_on_guide,
+        )
 
 
-def register_chat_authorization_handler(
-    app: Application, allowed_chat_id: Optional[str]
+def register_system_handlers(
+    app: Application,
+    controller: RuntimeController,
+    *,
+    runtime_on_guide: Optional[str] = None,
 ):
-    """Register a fail-closed chat_id guard ahead of all Telegram handlers."""
-
-    async def _guard(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        await block_unauthorized_chat(allowed_chat_id, update, context)
-
-    app.add_handler(TypeHandler(Update, _guard), group=-2)
-
-
-def register_system_handlers(app: Application, controller: RuntimeController):
-    handler = RuntimeCommandHandler(controller)
+    handler = RuntimeCommandHandler(controller, runtime_on_guide=runtime_on_guide)
 
     app.add_handler(
         MessageHandler(filters.COMMAND, handler.block_runtime_commands_when_off),

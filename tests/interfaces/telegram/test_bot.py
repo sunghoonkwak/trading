@@ -9,6 +9,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 
 from domain.strategy.base import OrderSide, StrategyOrder, StrategyStatus
+from interfaces.telegram import daily_report as telegram_daily_report
+from interfaces.telegram import gsheet as telegram_gsheet
+from interfaces.telegram import guards as telegram_guards
 from interfaces.telegram import memo as telegram_memo
 from interfaces.telegram import portfolio as telegram_portfolio
 from interfaces.telegram import rebalancing as telegram_rebalancing
@@ -25,12 +28,20 @@ def _portfolio_dependencies(**overrides):
         ),
         "order_reader": SimpleNamespace(fetch_open_orders=lambda: (None, 0, 0, 0)),
         "get_weight_diffs": lambda _scope: ([], 0.0, {}),
-        "refresh_gsheet_cache": lambda: {},
         "load_stock_configuration": lambda: {"KR": [], "US": []},
         "get_fear_and_greed": lambda: 50.0,
     }
     defaults.update(overrides)
     return telegram_portfolio.PortfolioCommandDependencies(**defaults)
+
+
+def _gsheet_dependencies(**overrides):
+    defaults = {
+        "refresh_gsheet_cache": lambda: {},
+        "gsheet_sync_service": None,
+    }
+    defaults.update(overrides)
+    return telegram_gsheet.GsheetCommandDependencies(**defaults)
 
 
 def _strategy_dependencies(**overrides):
@@ -638,12 +649,12 @@ def test_gsheet_command_opens_menu_and_refresh_callback_updates_cache(monkeypatc
             return ImmediateResult(func(*args))
 
     monkeypatch.setattr(
-        telegram_portfolio.asyncio,
+        telegram_gsheet.asyncio,
         "get_running_loop",
         lambda: FakeLoop(),
     )
-    monkeypatch.setattr(telegram_portfolio, "wrap_reply", fake_reply)
-    monkeypatch.setattr(telegram_portfolio, "wrap_edit", fake_edit)
+    monkeypatch.setattr(telegram_gsheet, "wrap_reply", fake_reply)
+    monkeypatch.setattr(telegram_gsheet, "wrap_edit", fake_edit)
     refresh = lambda: {
         "success": True,
         "holdings_count": 3,
@@ -661,12 +672,12 @@ def test_gsheet_command_opens_menu_and_refresh_callback_updates_cache(monkeypatc
             return None
 
     context = SimpleNamespace(user_data={})
-    handler = telegram_portfolio.PortfolioCommandHandler(
-        _portfolio_dependencies(refresh_gsheet_cache=refresh)
+    handler = telegram_gsheet.GsheetCommandHandler(
+        _gsheet_dependencies(refresh_gsheet_cache=refresh)
     )
 
     state = asyncio.run(handler.cmd_gsheet(SimpleNamespace(), context))
-    assert state == telegram_portfolio.GSHEET_MENU
+    assert state == telegram_gsheet.GSHEET_MENU
     assert len(replies) == 1
     markup = replies[0][1]["reply_markup"]
     callbacks = [btn.callback_data for row in markup.inline_keyboard for btn in row]
@@ -678,7 +689,7 @@ def test_gsheet_command_opens_menu_and_refresh_callback_updates_cache(monkeypatc
             context,
         )
     )
-    assert next_state == telegram_portfolio.ConversationHandler.END
+    assert next_state == telegram_gsheet.ConversationHandler.END
     assert "GSheet cache updated" in edits[-1][0]
     assert "Holdings: 3" in edits[-1][0]
 
@@ -713,11 +724,11 @@ def test_gsheet_toss_sync_preview_and_apply_flow(monkeypatch):
             return ImmediateResult(func(*args))
 
     monkeypatch.setattr(
-        telegram_portfolio.asyncio,
+        telegram_gsheet.asyncio,
         "get_running_loop",
         lambda: FakeLoop(),
     )
-    monkeypatch.setattr(telegram_portfolio, "wrap_edit", fake_edit)
+    monkeypatch.setattr(telegram_gsheet, "wrap_edit", fake_edit)
 
     plan = GsheetSyncPlan(
         account_name="토스",
@@ -747,8 +758,8 @@ def test_gsheet_toss_sync_preview_and_apply_flow(monkeypatch):
             return None
 
     context = SimpleNamespace(user_data={})
-    handler = telegram_portfolio.PortfolioCommandHandler(
-        _portfolio_dependencies(gsheet_sync_service=sync_service)
+    handler = telegram_gsheet.GsheetCommandHandler(
+        _gsheet_dependencies(gsheet_sync_service=sync_service)
     )
 
     state = asyncio.run(
@@ -757,8 +768,8 @@ def test_gsheet_toss_sync_preview_and_apply_flow(monkeypatch):
             context,
         )
     )
-    assert state == telegram_portfolio.GSHEET_CONFIRM
-    assert telegram_system.is_runtime_confirmation_pending(context) is True
+    assert state == telegram_gsheet.GSHEET_CONFIRM
+    assert telegram_guards.is_runtime_confirmation_pending(context) is True
     assert "Toss → Google Sheets Update Preview" in edits[-1][0]
     assert "QQQM" in edits[-1][0]
     assert "Sold Out" in edits[-1][0]
@@ -771,8 +782,8 @@ def test_gsheet_toss_sync_preview_and_apply_flow(monkeypatch):
             context,
         )
     )
-    assert done_state == telegram_portfolio.ConversationHandler.END
-    assert telegram_system.is_runtime_confirmation_pending(context) is False
+    assert done_state == telegram_gsheet.ConversationHandler.END
+    assert telegram_guards.is_runtime_confirmation_pending(context) is False
     assert applied_plans == [plan]
     assert "Google Sheets Updated" in edits[-1][0]
     assert "Updated rows: <b>3</b>" in edits[-1][0]
@@ -888,6 +899,7 @@ def _initialize_telegram_kwargs(credentials_loader):
 
     return {
         "portfolio_dependencies": _portfolio_dependencies(),
+        "gsheet_dependencies": _gsheet_dependencies(),
         "strategy_dependencies": _strategy_dependencies(),
         "strategy_run_service": SimpleNamespace(run_rebalancing=lambda *, execute: {}),
         "memo_store": telegram_memo.MemoStore(
@@ -1119,8 +1131,8 @@ def test_unauthorized_chat_is_blocked_and_authorized_chat_passes():
     class Context:
         pass
 
-    asyncio.run(telegram_system.block_unauthorized_chat("12345", Update(12345), Context()))
-    asyncio.run(telegram_system.block_unauthorized_chat(" 12345 ", Update("12345"), Context()))
+    asyncio.run(telegram_guards.block_unauthorized_chat("12345", Update(12345), Context()))
+    asyncio.run(telegram_guards.block_unauthorized_chat(" 12345 ", Update("12345"), Context()))
 
     for bad_allowed, bad_actual in [
         ("12345", 99999),
@@ -1130,7 +1142,7 @@ def test_unauthorized_chat_is_blocked_and_authorized_chat_passes():
     ]:
         with pytest.raises(ApplicationHandlerStop):
             asyncio.run(
-                telegram_system.block_unauthorized_chat(
+                telegram_guards.block_unauthorized_chat(
                     bad_allowed, Update(bad_actual), Context()
                 )
             )
@@ -1182,8 +1194,6 @@ def test_runtime_off_blocks_case_insensitive_commands_and_port_callbacks(monkeyp
 
 
 def test_daily_report_validates_date_and_uses_injected_history_dir(monkeypatch, tmp_path):
-    from interfaces.telegram import bot as telegram_bot
-
     history_dir = tmp_path / "portfolio_history"
     history_dir.mkdir()
     (history_dir / "report_20260715.txt").write_text("daily content", encoding="utf-8")
@@ -1194,14 +1204,14 @@ def test_daily_report_validates_date_and_uses_injected_history_dir(monkeypatch, 
     async def fake_reply(update, text, **kwargs):
         replies.append(text)
 
-    monkeypatch.setattr(telegram_bot, "wrap_reply", fake_reply)
+    monkeypatch.setattr(telegram_daily_report, "wrap_reply", fake_reply)
 
     # Path traversal and malformed dates are rejected.
     for bad_arg in ("../secret", "../../etc/passwd", "20269999", "20260715.txt"):
         replies.clear()
         ctx = SimpleNamespace(args=[bad_arg])
         asyncio.run(
-            telegram_bot.cmd_daily_report(
+            telegram_daily_report.cmd_daily_report(
                 SimpleNamespace(), ctx, history_dir=str(history_dir)
             )
         )
@@ -1214,7 +1224,7 @@ def test_daily_report_validates_date_and_uses_injected_history_dir(monkeypatch, 
     symlink_report.symlink_to(tmp_path / "secret.txt")
     replies.clear()
     asyncio.run(
-        telegram_bot.cmd_daily_report(
+        telegram_daily_report.cmd_daily_report(
             SimpleNamespace(),
             SimpleNamespace(args=["2026-07-16"]),
             history_dir=str(history_dir),
@@ -1225,7 +1235,7 @@ def test_daily_report_validates_date_and_uses_injected_history_dir(monkeypatch, 
     # Valid formatted date reads from DI history_dir.
     replies.clear()
     asyncio.run(
-        telegram_bot.cmd_daily_report(
+        telegram_daily_report.cmd_daily_report(
             SimpleNamespace(),
             SimpleNamespace(args=["2026-07-15"]),
             history_dir=str(history_dir),
@@ -1237,7 +1247,7 @@ def test_daily_report_validates_date_and_uses_injected_history_dir(monkeypatch, 
     # Omitted arg loads latest valid report from DI history_dir.
     replies.clear()
     asyncio.run(
-        telegram_bot.cmd_daily_report(
+        telegram_daily_report.cmd_daily_report(
             SimpleNamespace(),
             SimpleNamespace(args=[]),
             history_dir=str(history_dir),
@@ -1267,7 +1277,7 @@ def test_clear_strategy_history_timeout_releases_pending_confirmation(monkeypatc
 
     state = asyncio.run(handler.cmd_clear_strategy_history(SimpleNamespace(), context))
     assert state == telegram_strategy.CLEAR_HISTORY_CONFIRM
-    assert context.user_data[telegram_system.PENDING_CONFIRMATION_KEY] == "clear_strategy_history"
+    assert context.user_data[telegram_guards.PENDING_CONFIRMATION_KEY] == "clear_strategy_history"
     assert context.user_data["clear_history_msg_id"] == 77
 
     # Simulate timeout handler firing.
@@ -1276,15 +1286,15 @@ def test_clear_strategy_history_timeout_releases_pending_confirmation(monkeypatc
     )
     assert end_state == telegram_strategy.ConversationHandler.END
     assert expired_messages == [77]
-    assert telegram_system.PENDING_CONFIRMATION_KEY not in context.user_data
+    assert telegram_guards.PENDING_CONFIRMATION_KEY not in context.user_data
 
     # Also verify TTL expiry unblocks /system_off even if timeout callback hasn't fired.
-    telegram_system.mark_runtime_confirmation_pending(
+    telegram_guards.mark_runtime_confirmation_pending(
         context, "clear_strategy_history", timeout_seconds=60.0, now=100.0
     )
-    assert telegram_system.is_runtime_confirmation_pending(context, now=159.0) is True
-    assert telegram_system.is_runtime_confirmation_pending(context, now=160.0) is False
-    assert telegram_system.PENDING_CONFIRMATION_KEY not in context.user_data
+    assert telegram_guards.is_runtime_confirmation_pending(context, now=159.0) is True
+    assert telegram_guards.is_runtime_confirmation_pending(context, now=160.0) is False
+    assert telegram_guards.PENDING_CONFIRMATION_KEY not in context.user_data
 
     stop_calls = []
     replies = []
@@ -1299,7 +1309,7 @@ def test_clear_strategy_history_timeout_releases_pending_confirmation(monkeypatc
 
     monkeypatch.setattr(telegram_system, "wrap_reply", fake_sys_reply)
     sys_handler = telegram_system.RuntimeCommandHandler(controller)
-    telegram_system.mark_runtime_confirmation_pending(
+    telegram_guards.mark_runtime_confirmation_pending(
         context, "clear_strategy_history", timeout_seconds=0.0
     )
     asyncio.run(sys_handler.cmd_system_off(SimpleNamespace(), context))

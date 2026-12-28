@@ -94,13 +94,15 @@ def set_telegram_bot(
         logging.warning("[TG] set_telegram_bot called without a running loop")
 
 
+def set_chat_id(chat_id: Optional[str]) -> None:
+    """Store the configured Telegram chat ID for transport utilities."""
+    global _chat_id
+    _chat_id = chat_id
+
+
 def get_chat_id() -> Optional[str]:
     """Return the configured Telegram chat ID."""
-    if _chat_id:
-        return _chat_id
-    from . import bot as telegram_bot
-
-    return telegram_bot._chat_id
+    return _chat_id
 
 
 async def expire_conversation_message(

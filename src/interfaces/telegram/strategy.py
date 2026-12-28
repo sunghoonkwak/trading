@@ -27,7 +27,7 @@ from interfaces.telegram.report_formatter import (
     is_strategy_report_blocked,
 )
 
-from .system import (
+from .guards import (
     clear_runtime_confirmation_pending,
     get_pending_confirmation_warning,
     mark_runtime_confirmation_pending,

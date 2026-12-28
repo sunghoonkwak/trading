@@ -1,9 +1,9 @@
 # Telegram System Commands (`src/interfaces/telegram/system.py`)
 
-Provides Telegram runtime lifecycle commands, chat-ID authorization, and
-OFF-state command/callback guards. `RuntimeController` is injected into
-`RuntimeCommandHandler` by the composition root so handlers never depend on
-module-global runtime registries.
+Provides Telegram runtime lifecycle commands and OFF-state command/callback
+guards. `RuntimeController` is injected into `RuntimeCommandHandler` by the
+composition root so handlers never depend on module-global runtime registries.
+Shared chat authorization and confirmation-pending guards live in `guards.py`.
 
 ## Core Logic
 

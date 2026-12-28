@@ -1,6 +1,7 @@
 """Telegram presentation helpers for portfolio application results."""
 
 from collections.abc import Callable
+from html import escape
 from typing import Any
 
 from application.ports import MarketPriceReader
@@ -415,4 +416,131 @@ def format_placed_orders(
             append_grouped_orders(lines, grouped_by_ticker(broker_orders))
             first_section = False
 
+    return "\n".join(lines)
+
+
+def _format_sync_qty(value: float) -> str:
+    if abs(value - round(value)) < 1e-6:
+        return f"{int(round(value)):,}"
+    return f"{value:,.6f}".rstrip("0").rstrip(".")
+
+
+def _format_sync_amount(value: float, sheet_name: str) -> str:
+    if sheet_name.upper() == "KRW":
+        return f"₩{value:,.0f}"
+    if abs(value - round(value, 2)) > 1e-4:
+        formatted = f"{value:,.4f}".rstrip("0").rstrip(".")
+        return f"${formatted}"
+    return f"${value:,.2f}"
+
+
+def _format_sync_changes_lines(plan: Any) -> list[str]:
+    lines: list[str] = []
+    grouped: dict[str, list[Any]] = {}
+    for change in plan.changes:
+        grouped.setdefault(change.sheet_name, []).append(change)
+
+    for sheet_name, items in grouped.items():
+        lines.extend(["", f"<b>[{escape(sheet_name)} Sheet]</b>"])
+        for change in items:
+            ticker = escape(str(change.ticker))
+            if change.is_cash:
+                old_str = _format_sync_amount(change.old_qty, sheet_name)
+                new_str = _format_sync_amount(change.new_qty, sheet_name)
+                lines.append(
+                    f"💵 <b>{ticker}</b> (Row {change.row_number}): "
+                    f"<code>{old_str}</code> → <code>{new_str}</code>"
+                )
+                continue
+
+            parts = []
+            if change.update_qty:
+                parts.append(
+                    f"Qty <code>{_format_sync_qty(change.old_qty)}</code> → "
+                    f"<code>{_format_sync_qty(change.new_qty)}</code>"
+                )
+            if change.update_avg_price:
+                parts.append(
+                    f"Avg <code>{_format_sync_amount(change.old_avg_price, sheet_name)}</code> → "
+                    f"<code>{_format_sync_amount(change.new_avg_price, sheet_name)}</code>"
+                )
+            prefix = "🔻" if change.is_sold_out else "•"
+            suffix = ", Sold Out" if change.is_sold_out else ""
+            lines.append(
+                f"{prefix} <b>{ticker}</b> (Row {change.row_number}{suffix}): "
+                + ", ".join(parts)
+            )
+    return lines
+
+
+def _format_unregistered_holdings_lines(plan: Any) -> list[str]:
+    unregistered = getattr(plan, "unregistered_holdings", ()) or ()
+    if not unregistered:
+        return []
+    lines = ["", "⚠️ <b>Unregistered Holdings (Add Manually)</b>"]
+    for item in unregistered:
+        ticker = escape(str(item.ticker))
+        sheet = escape(str(item.sheet_name))
+        qty_str = _format_sync_qty(item.qty)
+        avg_str = _format_sync_amount(item.avg_price, item.sheet_name)
+        lines.append(
+            f"• [{sheet}] <b>{ticker}</b>: Qty <code>{qty_str}</code>, Avg <code>{avg_str}</code>"
+        )
+    return lines
+
+
+def format_gsheet_sync_preview(plan: Any) -> str:
+    """Render a dry-run diff preview for Toss-to-GSheet synchronization."""
+    if not plan.has_changes:
+        lines = ["✅ <b>Toss sheet is already up to date.</b>"]
+        lines.extend(_format_unregistered_holdings_lines(plan))
+        return "\n".join(lines)
+
+    lines = [
+        "📤 <b>Toss → Google Sheets Update Preview</b>",
+        f"Pending updates: <b>{len(plan.changes)}</b> (Qty / Avg Price cells only)",
+    ]
+    lines.extend(_format_sync_changes_lines(plan))
+    lines.extend(_format_unregistered_holdings_lines(plan))
+    return "\n".join(lines)
+
+
+def format_gsheet_sync_apply_result(plan: Any, apply_res: Any) -> str:
+    """Render the applied Toss-to-GSheet update summary with changed rows."""
+    cache_status = (
+        "Done" if apply_res.cache_refreshed else "Failed (sheet updated)"
+    )
+    lines = [
+        "✅ <b>Google Sheets Updated</b>",
+        "",
+        f"Updated rows: <b>{apply_res.updated_rows}</b>",
+        f"Bot cache refresh: <b>{cache_status}</b>",
+    ]
+    if apply_res.cache_error:
+        lines.append(
+            f"Cache warning: <code>{escape(str(apply_res.cache_error))}</code>"
+        )
+    lines.extend(_format_sync_changes_lines(plan))
+    lines.extend(_format_unregistered_holdings_lines(plan))
+    return "\n".join(lines)
+
+
+def format_gsheet_cache_refresh_result(result: dict[str, Any]) -> str:
+    """Render the result of refreshing the bot's cached Google Sheets snapshot."""
+    status = (
+        "✅ <b>GSheet cache updated</b>"
+        if result["success"]
+        else "⚠️ <b>GSheet cache updated with warnings</b>"
+    )
+    lines = [
+        status,
+        "",
+        f"Holdings: {result['holdings_count']}",
+        f"Cash rows: {result['cash_count']}",
+        f"Accounts: {result['accounts_count']}",
+    ]
+    if result.get("last_updated"):
+        lines.append(f"Updated: <code>{escape(str(result['last_updated']))}</code>")
+    if result.get("error"):
+        lines.extend(["", f"Warning: <code>{escape(str(result['error']))}</code>"])
     return "\n".join(lines)

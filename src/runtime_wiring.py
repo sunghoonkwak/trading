@@ -227,6 +227,7 @@ def build_telegram_init_kwargs(
     from infrastructure.portfolio import refresh_gsheet_cache
     from infrastructure.portfolio.integration import fetch_toss_portfolio_source
     from infrastructure.runtime_settings import DEFAULT_USD_KRW_EXCHANGE_RATE
+    from interfaces.telegram.gsheet import GsheetCommandDependencies
     from interfaces.telegram.memo import MemoStore
     from interfaces.telegram.portfolio import PortfolioCommandDependencies
     from interfaces.telegram.strategy import StrategyCommandDependencies
@@ -251,9 +252,11 @@ def build_telegram_init_kwargs(
                     default_exchange_rate=DEFAULT_USD_KRW_EXCHANGE_RATE,
                 ),
             ),
-            refresh_gsheet_cache=refresh_gsheet_cache,
             load_stock_configuration=stock_configuration.load_stock_configuration,
             get_fear_and_greed=market_signals.get_fear_and_greed,
+        ),
+        "gsheet_dependencies": GsheetCommandDependencies(
+            refresh_gsheet_cache=refresh_gsheet_cache,
             gsheet_sync_service=GsheetSyncService(
                 fetch_toss=fetch_toss_portfolio_source,
                 fetch_sheet_rows=fetch_sync_rows,
