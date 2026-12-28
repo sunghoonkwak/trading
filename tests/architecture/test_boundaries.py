@@ -202,48 +202,52 @@ def _collect_runtime_import_graph(source_root: Path) -> dict[str, set[str]]:
 
     edges: dict[str, set[str]] = {mod: set() for mod in all_mods}
 
+    def walk(
+        node: ast.AST,
+        mod: str,
+        pkg_parts: list[str],
+        in_tc: bool = False,
+    ) -> None:
+        if isinstance(node, ast.If):
+            is_tc = (
+                isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING"
+            ) or (
+                isinstance(node.test, ast.Attribute)
+                and node.test.attr == "TYPE_CHECKING"
+            )
+            for child in node.body:
+                walk(child, mod, pkg_parts, in_tc=in_tc or is_tc)
+            for child in node.orelse:
+                walk(child, mod, pkg_parts, in_tc=in_tc)
+            return
+        if not in_tc:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    target = resolve(alias.name)
+                    if target and target != mod:
+                        edges[mod].add(target)
+            elif isinstance(node, ast.ImportFrom):
+                base = node.module or ""
+                if node.level > 0:
+                    up = (
+                        pkg_parts[: len(pkg_parts) - (node.level - 1)]
+                        if node.level - 1 <= len(pkg_parts)
+                        else []
+                    )
+                    base = ".".join(up + ([base] if base else []))
+                for alias in node.names:
+                    full = f"{base}.{alias.name}" if base else alias.name
+                    target = resolve(full) or resolve(base)
+                    if target and target != mod:
+                        edges[mod].add(target)
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(node, ast.If):
+                walk(child, mod, pkg_parts, in_tc=in_tc)
+
     for mod, path in files.items():
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         pkg_parts = mod.split(".") if path.name == "__init__.py" else mod.split(".")[:-1]
-
-        def walk(node: ast.AST, in_tc: bool = False) -> None:
-            if isinstance(node, ast.If):
-                is_tc = (
-                    isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING"
-                ) or (
-                    isinstance(node.test, ast.Attribute)
-                    and node.test.attr == "TYPE_CHECKING"
-                )
-                for child in node.body:
-                    walk(child, in_tc=in_tc or is_tc)
-                for child in node.orelse:
-                    walk(child, in_tc=in_tc)
-                return
-            if not in_tc:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        target = resolve(alias.name)
-                        if target and target != mod:
-                            edges[mod].add(target)
-                elif isinstance(node, ast.ImportFrom):
-                    base = node.module or ""
-                    if node.level > 0:
-                        up = (
-                            pkg_parts[: len(pkg_parts) - (node.level - 1)]
-                            if node.level - 1 <= len(pkg_parts)
-                            else []
-                        )
-                        base = ".".join(up + ([base] if base else []))
-                    for alias in node.names:
-                        full = f"{base}.{alias.name}" if base else alias.name
-                        target = resolve(full) or resolve(base)
-                        if target and target != mod:
-                            edges[mod].add(target)
-            for child in ast.iter_child_nodes(node):
-                if not isinstance(node, ast.If):
-                    walk(child, in_tc=in_tc)
-
-        walk(tree)
+        walk(tree, mod, pkg_parts)
 
     return edges
 

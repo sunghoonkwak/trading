@@ -18,7 +18,6 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from infrastructure.portfolio.avg_price_cache import compute_portfolio_avg_prices
-from interfaces.telegram.notification_formatter import format_operator_notification
 from infrastructure.toss.ws import (
     MAX_SUBSCRIPTIONS_PER_CONNECTION,
     TossEventHandler,
@@ -31,6 +30,7 @@ from infrastructure.toss.ws import (
 )
 from infrastructure.toss.ws import client as toss_ws_client_module
 from infrastructure.toss.ws.event_handler import _OpenOrderSyncCoordinator
+from interfaces.telegram.notification_formatter import format_operator_notification
 
 
 class _FakeWebSocket:

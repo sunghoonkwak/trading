@@ -1122,8 +1122,6 @@ def test_unauthorized_chat_is_blocked_and_authorized_chat_passes():
     import pytest
     from telegram.ext import ApplicationHandlerStop
 
-    from interfaces.telegram import system as telegram_system
-
     class Update:
         def __init__(self, chat_id):
             self.effective_chat = SimpleNamespace(id=chat_id) if chat_id is not None else None
