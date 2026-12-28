@@ -10,9 +10,7 @@ Enriches Toss ``trade:us`` / ``trade:kr`` frames with:
 from __future__ import annotations
 
 import logging
-import os
 import threading
-import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -20,10 +18,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
-from domain.portfolio.processing import PortfolioProcessor
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
-from infrastructure.config import ConfigFile, _get_config_path, load_json
 from infrastructure.event_pipe import print_viewer
 from infrastructure.text_format import get_fixed_width
 from infrastructure.toss.auth import load_access_token
@@ -31,7 +27,6 @@ from infrastructure.toss.rest.market_data import get_candles, get_prices, get_pr
 
 _ET_ZONE = ZoneInfo("America/New_York")
 _KST_ZONE = ZoneInfo("Asia/Seoul")
-_PORTFOLIO_MTIME_CHECK_INTERVAL_SECONDS = 10.0
 
 
 @dataclass
@@ -183,61 +178,6 @@ def extract_daily_baseline(
     return prior_close or latest_close, latest_low, latest_high
 
 
-def compute_portfolio_avg_prices(portfolio_payload: Mapping[str, Any]) -> dict[str, float]:
-    """Compute weighted average entry price per symbol from ``portfolio.json``."""
-    return PortfolioProcessor.calculate_average_prices(portfolio_payload)
-
-
-class _PortfolioAvgPriceCache:
-    """Lazily reloads weighted average entry prices when ``portfolio.json`` changes."""
-
-    def __init__(
-        self,
-        *,
-        portfolio_path_fn: Callable[[], str] = lambda: _get_config_path(ConfigFile.PORTFOLIO),
-        portfolio_loader: Callable[[], Any] = lambda: load_json(ConfigFile.PORTFOLIO, default={}),
-        check_interval: float = _PORTFOLIO_MTIME_CHECK_INTERVAL_SECONDS,
-    ) -> None:
-        self._portfolio_path_fn = portfolio_path_fn
-        self._portfolio_loader = portfolio_loader
-        self._check_interval = check_interval
-        self._lock = threading.Lock()
-        self._last_checked = 0.0
-        self._last_mtime: Optional[float] = None
-        self._avg_prices: dict[str, float] = {}
-
-    def get_avg_price(self, symbol: str) -> Optional[float]:
-        now = time.monotonic()
-        with self._lock:
-            needs_check = (now - self._last_checked) >= self._check_interval
-        if needs_check:
-            self._refresh_if_changed(now)
-        with self._lock:
-            return self._avg_prices.get(symbol.upper())
-
-    def _refresh_if_changed(self, now: float) -> None:
-        path = self._portfolio_path_fn()
-        try:
-            mtime = os.path.getmtime(path) if os.path.exists(path) else None
-        except OSError:
-            mtime = None
-
-        with self._lock:
-            self._last_checked = now
-            if mtime is not None and mtime == self._last_mtime:
-                return
-            if mtime is None and self._last_mtime is None and not self._avg_prices:
-                return
-
-        payload = self._portfolio_loader()
-        avg_prices = (
-            compute_portfolio_avg_prices(payload) if isinstance(payload, Mapping) else {}
-        )
-        with self._lock:
-            self._last_mtime = mtime
-            self._avg_prices = avg_prices
-
-
 class TossQuoteTracker:
     """Maintains enriched real-time quotes from Toss WS trades and REST baselines."""
 
@@ -257,8 +197,9 @@ class TossQuoteTracker:
         self._fetch_prices = fetch_prices_fn
         self._fetch_candles = fetch_candles_fn
         self._token_provider = token_provider
-        self._avg_price_cache = _PortfolioAvgPriceCache() if avg_price_provider is None else None
-        self._avg_price_provider = avg_price_provider or self._avg_price_cache.get_avg_price  # type: ignore[union-attr]
+        self._avg_price_provider: Callable[[str], Optional[float]] = (
+            avg_price_provider if avg_price_provider is not None else (lambda _symbol: None)
+        )
         self._now_fn = now_fn
 
         self._lock = threading.Lock()

@@ -259,10 +259,13 @@ class TradingSystem:
             print("[Startup] ✓ Toss API token ready")
 
             if runtime_settings.is_toss_websocket_enabled():
+                from infrastructure.portfolio.avg_price_cache import PortfolioAvgPriceCache
                 from infrastructure.toss.ws import TossQuoteTracker
 
+                avg_price_cache = PortfolioAvgPriceCache()
                 quote_tracker = TossQuoteTracker(
                     stock_info_lookup=trading_config.get_stock_info,
+                    avg_price_provider=avg_price_cache.get_avg_price,
                 )
                 ws_client, event_handler = runtime_wiring.build_toss_websocket_runtime(
                     display_module=display,

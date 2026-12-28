@@ -15,7 +15,6 @@ from infrastructure.toss.ws.event_handler import (
 )
 from infrastructure.toss.ws.quote_tracker import (
     TossQuoteTracker,
-    compute_portfolio_avg_prices,
     extract_daily_baseline,
 )
 
@@ -27,7 +26,6 @@ __all__ = [
     "TossQuoteTracker",
     "TossWebSocketClient",
     "build_declaration_payload",
-    "compute_portfolio_avg_prices",
     "configure_notification_sender",
     "extract_daily_baseline",
     "filter_rejected_subscriptions",

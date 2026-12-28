@@ -42,7 +42,7 @@ def _find_import_violations(source_root: Path) -> list[str]:
             "data", "state", "scheduler", "web",
             "main", "runtime_wiring",
         },
-        "infrastructure": {"interfaces", "main", "runtime_wiring"},
+        "infrastructure": {"application", "interfaces", "main", "runtime_wiring"},
         "interfaces": {
             "infrastructure", "kis", "toss", "broker", "data", "state",
             "main", "runtime_wiring",
@@ -70,6 +70,11 @@ def _find_import_violations(source_root: Path) -> list[str]:
                     continue
                 if (
                     relative_root == "application/ports"
+                    and _is_package_or_child(module, "application.ports")
+                ):
+                    continue
+                if (
+                    relative_root == "infrastructure"
                     and _is_package_or_child(module, "application.ports")
                 ):
                     continue
@@ -159,3 +164,160 @@ for prefix in ("kis", "toss", "telegram", "fastapi", "core"):
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def _collect_runtime_import_graph(source_root: Path) -> dict[str, set[str]]:
+    """Build a module-level runtime import graph (top-level + deferred, excluding TYPE_CHECKING)."""
+    exclude_prefixes = ("infrastructure.kis.kis_api",)
+    files: dict[str, Path] = {}
+    for path in sorted(source_root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        parts = list(path.relative_to(source_root).with_suffix("").parts)
+        mod = ".".join(parts[:-1]) if parts[-1] == "__init__" else ".".join(parts)
+        if any(_is_package_or_child(mod, ex) for ex in exclude_prefixes):
+            continue
+        files[mod] = path
+
+    all_mods = set(files)
+    packages = {
+        ".".join(mod.split(".")[:i])
+        for mod in all_mods
+        for i in range(1, len(mod.split(".")))
+    }
+
+    def resolve(name: str) -> str | None:
+        if not name:
+            return None
+        if any(_is_package_or_child(name, ex) for ex in exclude_prefixes):
+            return None
+        if name in all_mods or name in packages:
+            return name
+        parts = name.split(".")
+        for i in range(len(parts) - 1, 0, -1):
+            candidate = ".".join(parts[:i])
+            if candidate in all_mods:
+                return candidate
+        return None
+
+    edges: dict[str, set[str]] = {mod: set() for mod in all_mods}
+
+    for mod, path in files.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        pkg_parts = mod.split(".") if path.name == "__init__.py" else mod.split(".")[:-1]
+
+        def walk(node: ast.AST, in_tc: bool = False) -> None:
+            if isinstance(node, ast.If):
+                is_tc = (
+                    isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING"
+                ) or (
+                    isinstance(node.test, ast.Attribute)
+                    and node.test.attr == "TYPE_CHECKING"
+                )
+                for child in node.body:
+                    walk(child, in_tc=in_tc or is_tc)
+                for child in node.orelse:
+                    walk(child, in_tc=in_tc)
+                return
+            if not in_tc:
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        target = resolve(alias.name)
+                        if target and target != mod:
+                            edges[mod].add(target)
+                elif isinstance(node, ast.ImportFrom):
+                    base = node.module or ""
+                    if node.level > 0:
+                        up = (
+                            pkg_parts[: len(pkg_parts) - (node.level - 1)]
+                            if node.level - 1 <= len(pkg_parts)
+                            else []
+                        )
+                        base = ".".join(up + ([base] if base else []))
+                    for alias in node.names:
+                        full = f"{base}.{alias.name}" if base else alias.name
+                        target = resolve(full) or resolve(base)
+                        if target and target != mod:
+                            edges[mod].add(target)
+            for child in ast.iter_child_nodes(node):
+                if not isinstance(node, ast.If):
+                    walk(child, in_tc=in_tc)
+
+        walk(tree)
+
+    return edges
+
+
+def _find_strongly_connected_components(graph: dict[str, set[str]]) -> list[list[str]]:
+    """Return sorted non-trivial strongly connected components (import cycles)."""
+    index = 0
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    sccs: list[list[str]] = []
+    nodes = set(graph) | {target for targets in graph.values() for target in targets}
+
+    def strongconnect(node: str) -> None:
+        nonlocal index
+        indices[node] = index
+        lowlink[node] = index
+        index += 1
+        stack.append(node)
+        on_stack.add(node)
+        for neighbor in graph.get(node, ()):
+            if neighbor not in indices:
+                strongconnect(neighbor)
+                lowlink[node] = min(lowlink[node], lowlink[neighbor])
+            elif neighbor in on_stack:
+                lowlink[node] = min(lowlink[node], indices[neighbor])
+        if lowlink[node] == indices[node]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.remove(member)
+                component.append(member)
+                if member == node:
+                    break
+            if len(component) > 1:
+                sccs.append(sorted(component))
+
+    for node in sorted(nodes):
+        if node not in indices:
+            strongconnect(node)
+    return sorted(sccs)
+
+
+def test_infrastructure_rejects_concrete_application_service_imports(tmp_path):
+    source_root = tmp_path / "src"
+    infra = source_root / "infrastructure" / "broker"
+    infra.mkdir(parents=True)
+    (infra / "adapter.py").write_text(
+        "from application.ports.contracts import BrokerOrderEvent\n"
+        "from application.order_lifecycle_service import OrderLifecycleService\n",
+        encoding="utf-8",
+    )
+
+    assert _find_import_violations(source_root) == [
+        "infrastructure/broker/adapter.py: application.order_lifecycle_service"
+    ]
+
+
+def test_no_runtime_module_or_package_import_cycles():
+    graph = _collect_runtime_import_graph(SRC_DIR)
+    assert _find_strongly_connected_components(graph) == []
+
+    def pkg2(mod: str) -> str:
+        parts = mod.split(".")
+        return ".".join(parts[:2]) if len(parts) >= 2 else parts[0]
+
+    package_graph: dict[str, set[str]] = {}
+    for src_mod, targets in graph.items():
+        src_pkg = pkg2(src_mod)
+        package_graph.setdefault(src_pkg, set())
+        for dst_mod in targets:
+            dst_pkg = pkg2(dst_mod)
+            if src_pkg != dst_pkg:
+                package_graph[src_pkg].add(dst_pkg)
+
+    assert _find_strongly_connected_components(package_graph) == []

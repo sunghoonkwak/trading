@@ -347,6 +347,7 @@ def build_toss_websocket_runtime(
     """Compose the Toss WebSocket client and non-blocking order/trade handler."""
     from infrastructure import order_admin
     from infrastructure import trading_configuration as default_trading_config
+    from infrastructure.portfolio.avg_price_cache import PortfolioAvgPriceCache
     from infrastructure.system_state import WebSocketStatus, update_toss_state
     from infrastructure.toss.account_cache import get_default_account_seq
     from infrastructure.toss.ws import (
@@ -359,6 +360,7 @@ def build_toss_websocket_runtime(
     config_module = trading_config or default_trading_config
     tracker = quote_tracker or TossQuoteTracker(
         stock_info_lookup=config_module.get_stock_info,
+        avg_price_provider=PortfolioAvgPriceCache().get_avg_price,
     )
 
     publish_toss_ws_state = _build_websocket_state_publisher(

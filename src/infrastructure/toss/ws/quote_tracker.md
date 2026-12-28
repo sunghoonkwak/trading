@@ -11,7 +11,7 @@ dashboard Quotes panel (`Name|Ticker|Last(Vol)|Diff(Rate%)|Low~High|MyPnL%`).
 - Update intraday range and daily change/rate on every incoming trade frame,
   automatically refreshing the daily baseline when the market trading date
   advances.
-- Compute live personal return (`MyPnL%`) against weighted average entry prices
-  loaded lazily from `portfolio.json` (reloaded only when file `mtime` changes).
+- Compute live personal return (`MyPnL%`) via an injected `avg_price_provider`
+  callback (backed in runtime wiring by `PortfolioAvgPriceCache`).
 - Emit `MKT` updates through `infrastructure.event_pipe.print_viewer()` and
   expose cached snapshots via `get_snapshots()` for instant web dashboard loads.

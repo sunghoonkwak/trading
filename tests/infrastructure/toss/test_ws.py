@@ -17,13 +17,13 @@ SRC_DIR = Path(__file__).resolve().parents[3] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from infrastructure.portfolio.avg_price_cache import compute_portfolio_avg_prices
 from infrastructure.toss.ws import (
     MAX_SUBSCRIPTIONS_PER_CONNECTION,
     TossEventHandler,
     TossQuoteTracker,
     TossWebSocketClient,
     build_declaration_payload,
-    compute_portfolio_avg_prices,
     extract_daily_baseline,
     filter_rejected_subscriptions,
     parse_order_event,
