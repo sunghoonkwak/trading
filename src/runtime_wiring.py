@@ -600,7 +600,7 @@ def build_web_app(
     get_quotes_state: Callable[[], dict[str, Any]] | None = None,
 ) -> Any:
     """Compose the FastAPI web dashboard application with explicit dependencies."""
-    from application.order_report_service import OrderManagementService
+    from application.order_management_service import OrderManagementService
     from infrastructure import order_admin
     from infrastructure.config import ConfigFile, file_lock, load_json, save_json
     from infrastructure.runtime_settings import ENV_TRUE_VALUES

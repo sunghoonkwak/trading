@@ -1,7 +1,8 @@
 """Shared, dependency-free conventions for application port contracts."""
 
-import json
-from collections.abc import Callable, Mapping
+from __future__ import annotations
+
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Generic, NewType, Protocol, TypeVar
 
@@ -25,7 +26,7 @@ class SerializedKisOperations(Protocol):
         *,
         timeout: float = 30.0,
         correlation_id: CorrelationId | None = None,
-    ) -> "OperationResult[T]":
+    ) -> OperationResult[T]:
         """Return one complete response or a safe, redacted failure."""
 
 
@@ -90,114 +91,35 @@ class OperationResult(Generic[T]):
         return self.error is None and not self.ambiguous
 
 
-SENSITIVE_KEYS = frozenset({
-    "access_token",
-    "account",
-    "account_no",
-    "account_number",
-    "accountno",
-    "accountseq",
-    "acnt_name",
-    "acnt_no",
-    "acnt_no2",
-    "acnt_prdt_cd",
-    "app_key",
-    "app_secret",
-    "appkey",
-    "appsecret",
-    "approval_key",
-    "authorization",
-    "cano",
-    "client_secret",
-    "cust_id",
-    "my_hts_id",
-    "oder_no",
-    "odno",
-    "ooder_no",
-    "ord_no",
-    "order_id",
-    "orderid",
-    "orgn_odno",
-    "orgorderid",
-    "originalorderid",
-    "originorderid",
-    "personalseckey",
-    "refresh_token",
-    "secret",
-    "secretkey",
-    "token",
-    "tr_key",
-    "x-api-key",
-    "x-tossinvest-account",
-})
+@dataclass(frozen=True)
+class BrokerOrderEvent:
+    """Broker-neutral order lifecycle update from WebSocket or REST reconciliation."""
 
-SENSITIVE_KEY_PREFIXES = (
-    "ctx_area_",
-)
-
-_SENSITIVE_KEYS = SENSITIVE_KEYS
-REDACTION_MASK = "***"
+    broker: str
+    order_id: str
+    event_type: str
+    original_order_id: str | None = None
+    filled_qty: float | None = None
+    filled_price: float | None = None
+    is_cumulative: bool = False
+    filled_amount: float | None = None
+    commission: float | None = None
+    tax: float | None = None
+    event_time: str | None = None
+    filled_at: str | None = None
+    canceled_at: str | None = None
+    reason: str | None = None
+    fill_key: str | None = None
 
 
-def is_sensitive_key(key: object) -> bool:
-    """Return True when a field or header name denotes a credential, account, or order ID."""
-    lowered = str(key).strip().lower()
-    return lowered in SENSITIVE_KEYS or lowered.startswith(SENSITIVE_KEY_PREFIXES)
+@dataclass(frozen=True)
+class OrderAttribution:
+    """Strategy attribution resolved for a broker order."""
 
-
-def redact_value(
-    value: Any,
-    *,
-    mask: str = REDACTION_MASK,
-    parse_json_strings: bool = False,
-    max_string_length: int | None = None,
-) -> Any:
-    """Recursively mask values whose mapping key denotes sensitive data."""
-    if isinstance(value, Mapping):
-        return {
-            key: (
-                mask
-                if is_sensitive_key(key)
-                else redact_value(
-                    item,
-                    mask=mask,
-                    parse_json_strings=parse_json_strings,
-                    max_string_length=max_string_length,
-                )
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [
-            redact_value(
-                item,
-                mask=mask,
-                parse_json_strings=parse_json_strings,
-                max_string_length=max_string_length,
-            )
-            for item in value
-        ]
-    if isinstance(value, tuple):
-        return tuple(
-            redact_value(
-                item,
-                mask=mask,
-                parse_json_strings=parse_json_strings,
-                max_string_length=max_string_length,
-            )
-            for item in value
-        )
-    if parse_json_strings and isinstance(value, str):
-        if not value:
-            return ""
-        try:
-            parsed = json.loads(value)
-        except json.JSONDecodeError:
-            return value[:max_string_length] if max_string_length is not None else value
-        return redact_value(
-            parsed,
-            mask=mask,
-            parse_json_strings=parse_json_strings,
-            max_string_length=max_string_length,
-        )
-    return value
+    broker: str
+    date: str
+    strategy_key: str
+    label: str
+    reason: str
+    correlation_id: str | None
+    execution_status: str

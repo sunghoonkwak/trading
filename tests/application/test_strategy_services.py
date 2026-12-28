@@ -8,7 +8,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 
 from application.multi_broker_strategy_runtime import MultiBrokerStrategyExecutionRuntime
-from application.order_report_service import OrderManagementService, OrderReportService
+from application.order_management_service import OrderManagementService
+from application.order_report_service import OrderReportService
 from application.strategy_broker import (
     configured_strategy_broker_names,
     scoped_strategy_config,

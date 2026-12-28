@@ -6,8 +6,6 @@ formats or sends Telegram, web, or scheduler output.
 
 ## Services
 
-- `OrderManagementService` exposes injected open-order synchronization, reads,
-  and explicit cancel/correction actions for transport adapters.
 - `OrderReportService.execute()` assigns a correlation ID when absent, executes
   one order, and optionally reconciles an ambiguous result without resubmitting.
 - `execute_many()` preserves optional sell-first ordering, wraps each order's

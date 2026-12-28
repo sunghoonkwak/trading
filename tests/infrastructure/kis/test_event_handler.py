@@ -328,7 +328,7 @@ def test_kis_order_logs_mask_raw_order_numbers(monkeypatch, caplog):
 def test_kis_overseas_order_tags_strategy_and_manual_when_recorder_configured(
     monkeypatch,
 ):
-    from application.order_lifecycle_service import OrderAttribution
+    from application.ports.contracts import OrderAttribution
 
     effects = _capture_domestic_order_effects(monkeypatch)
     recorded_events = []

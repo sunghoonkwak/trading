@@ -9,7 +9,7 @@ from typing import Any, Callable, Mapping, Protocol, cast
 
 import requests
 
-from application.ports.contracts import REDACTION_MASK, redact_value
+from application.ports.redaction import REDACTION_MASK, redact_value
 
 KIS_HOST_MARKERS = (
     "koreainvestment.com",

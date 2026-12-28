@@ -981,7 +981,7 @@ def test_event_handler_routes_trades_to_separate_coalescing_worker():
 
 
 def test_toss_event_handler_tags_strategy_vs_manual_and_forwards_execution_metrics():
-    from application.order_lifecycle_service import OrderAttribution
+    from application.ports.contracts import OrderAttribution
 
     recorded = []
     notifications = []

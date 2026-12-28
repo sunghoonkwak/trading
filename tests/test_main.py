@@ -301,7 +301,7 @@ from fastapi import BackgroundTasks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from application.order_report_service import OrderManagementService
+from application.order_management_service import OrderManagementService
 from interfaces.web import server as web_server
 
 

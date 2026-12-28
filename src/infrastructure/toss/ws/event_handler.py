@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
-from application.order_lifecycle_service import BrokerOrderEvent, OrderAttribution
+from application.ports.contracts import BrokerOrderEvent, OrderAttribution
 from domain.order_formatting import (
     format_iso_order_time,
     format_order_quantity,

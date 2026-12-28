@@ -7,7 +7,7 @@ from typing import Any, List, Tuple
 
 import requests
 
-from application.order_lifecycle_service import BrokerOrderEvent
+from application.ports.contracts import BrokerOrderEvent
 from domain.order_formatting import normalize_broker_order_id
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC, TZ_ET

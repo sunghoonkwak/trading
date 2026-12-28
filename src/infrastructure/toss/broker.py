@@ -4,7 +4,7 @@
 import logging
 from typing import Any, Dict, List, Tuple
 
-from application.order_lifecycle_service import BrokerOrderEvent
+from application.ports.contracts import BrokerOrderEvent
 from domain.order_formatting import mask_order_id
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC

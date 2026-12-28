@@ -1,28 +1,34 @@
 """Application-facing contracts implemented by infrastructure adapters."""
 
 from application.ports.contracts import (
-    REDACTION_MASK,
-    SENSITIVE_KEY_PREFIXES,
-    SENSITIVE_KEYS,
+    BrokerOrderEvent,
     CorrelationId,
     MarketPriceReader,
     OpenOrderReader,
     OperationResult,
+    OrderAttribution,
     OrderControlService,
     PortfolioReader,
     PortfolioSource,
     SerializedKisOperations,
     StrategyOrderExecutor,
+)
+from application.ports.redaction import (
+    REDACTION_MASK,
+    SENSITIVE_KEY_PREFIXES,
+    SENSITIVE_KEYS,
     is_sensitive_key,
     redact_value,
 )
 
 __all__ = [
+    "BrokerOrderEvent",
     "CorrelationId",
     "MarketPriceReader",
     "OpenOrderReader",
-    "OrderControlService",
     "OperationResult",
+    "OrderAttribution",
+    "OrderControlService",
     "PortfolioReader",
     "PortfolioSource",
     "REDACTION_MASK",

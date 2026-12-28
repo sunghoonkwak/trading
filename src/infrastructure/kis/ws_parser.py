@@ -2,7 +2,7 @@
 
 from html import escape
 
-from application.ports.contracts import REDACTION_MASK, is_sensitive_key, redact_value
+from application.ports.redaction import REDACTION_MASK, is_sensitive_key, redact_value
 
 SENSITIVE_COLUMNS = {
     "CUST_ID",

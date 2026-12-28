@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from application.order_lifecycle_service import BrokerOrderEvent, OrderAttribution
+from application.ports.contracts import BrokerOrderEvent, OrderAttribution
 from domain.order_formatting import mask_order_id
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config

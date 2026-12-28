@@ -7,7 +7,7 @@ import re
 from typing import Any, Callable, ContextManager, Mapping, cast
 from urllib import error, request
 
-from application.ports.contracts import REDACTION_MASK, is_sensitive_key, redact_value
+from application.ports.redaction import REDACTION_MASK, is_sensitive_key, redact_value
 from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER, TossRateLimitManager
 
 _ORDER_ID_URL_RE = re.compile(r"(/api/v\d+/orders/)([^/?#]+)")

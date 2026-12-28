@@ -1,8 +1,8 @@
 # Application Port Contracts (`src/application/ports/contracts.py`)
 
-This module contains dependency-free contracts used by application services and
-implemented by infrastructure adapters. It must not import concrete KIS, Toss,
-or interface modules.
+This module contains dependency-free contracts and cross-layer DTOs used by
+application services and implemented by infrastructure adapters. It must not
+import concrete KIS, Toss, application service, or interface modules.
 
 ## Contracts
 
@@ -14,6 +14,6 @@ or interface modules.
 - `StrategyOrderExecutor` and `OrderControlService` define order execution and
   explicit order-control operations.
 - `OperationResult` represents a value, redacted error, correlation ID, or
-  ambiguous outcome; `is_sensitive_key()` and `redact_value()` provide the
-  canonical redaction rules (`***`) shared by KIS and Toss log adapters for
-  credentials, account fields, and order IDs.
+  ambiguous outcome.
+- `BrokerOrderEvent` and `OrderAttribution` define the broker-neutral order
+  lifecycle DTOs exchanged between broker adapters and `OrderLifecycleService`.

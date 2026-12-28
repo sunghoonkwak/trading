@@ -7,11 +7,11 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ContextManager
 from zoneinfo import ZoneInfo
 
+from application.ports.contracts import BrokerOrderEvent, OrderAttribution
 from domain.order_formatting import normalize_broker_order_id
 
 _KST = ZoneInfo("Asia/Seoul")
@@ -53,40 +53,6 @@ _STRATEGY_LABELS = {
     "rebalancing": "REBALANCING",
     "cash_funding": "CASH_FUNDING",
 }
-
-
-@dataclass(frozen=True)
-class BrokerOrderEvent:
-    """Broker-neutral order lifecycle update from WebSocket or REST reconciliation."""
-
-    broker: str
-    order_id: str
-    event_type: str
-    original_order_id: str | None = None
-    filled_qty: float | None = None
-    filled_price: float | None = None
-    is_cumulative: bool = False
-    filled_amount: float | None = None
-    commission: float | None = None
-    tax: float | None = None
-    event_time: str | None = None
-    filled_at: str | None = None
-    canceled_at: str | None = None
-    reason: str | None = None
-    fill_key: str | None = None
-
-
-@dataclass(frozen=True)
-class OrderAttribution:
-    """Strategy attribution resolved for a broker order."""
-
-    broker: str
-    date: str
-    strategy_key: str
-    label: str
-    reason: str
-    correlation_id: str | None
-    execution_status: str
 
 
 def strategy_label_for_key(strategy_key: str) -> str:
