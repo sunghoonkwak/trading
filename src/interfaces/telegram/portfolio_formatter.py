@@ -5,10 +5,10 @@ from html import escape
 from typing import Any
 
 from application.ports import MarketPriceReader
+from application.ports.order_normalization import toss_order_label_from_row
 from domain.order_formatting import (
     first_present_value,
     format_order_quantity,
-    toss_order_label_from_row,
 )
 from domain.portfolio.symbols import is_kr_asset
 

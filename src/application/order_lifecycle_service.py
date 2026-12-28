@@ -12,7 +12,7 @@ from typing import Any, ContextManager
 from zoneinfo import ZoneInfo
 
 from application.ports.contracts import BrokerOrderEvent, OrderAttribution
-from domain.order_formatting import normalize_broker_order_id
+from application.ports.order_normalization import normalize_broker_order_id
 
 _KST = ZoneInfo("Asia/Seoul")
 _DEFAULT_IN_FLIGHT_WAIT_SECONDS = 3.0

@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from typing import Any, ContextManager
 
 from application.order_lifecycle_service import merge_order_lifecycle_fields
-from domain.order_formatting import normalize_broker_order_id
+from application.ports.order_normalization import normalize_broker_order_id
 
 
 class StrategyHistoryPersistenceError(RuntimeError):

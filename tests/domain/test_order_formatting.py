@@ -5,15 +5,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from domain.order_formatting import (
+from application.ports.order_normalization import (
     extract_order_id,
+    format_toss_side_label,
+    normalize_broker_order_id,
+    resolve_toss_order_label,
+)
+from domain.order_formatting import (
     first_present_value,
     format_iso_order_time,
     format_order_quantity,
-    format_toss_side_label,
     mask_order_id,
-    normalize_broker_order_id,
-    resolve_toss_order_label,
 )
 
 

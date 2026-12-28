@@ -7,7 +7,7 @@ order.
 
 ## Responsibilities
 
-- Normalizes broker order IDs via `domain.order_formatting.normalize_broker_order_id`
+- Normalizes broker order IDs via `application.ports.order_normalization.normalize_broker_order_id`
   (stripping leading zero-padding variance for numeric KIS order numbers while
   preserving Toss opaque tokens verbatim).
 - Matches WebSocket and REST order events against `broker_order_id` and

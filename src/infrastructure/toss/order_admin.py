@@ -9,12 +9,12 @@ from typing import Any, Dict, Optional, Tuple
 
 import pandas as pd
 
+from application.ports.order_normalization import toss_order_label_from_row
 from domain.order_formatting import (
     first_present_value,
     format_iso_order_time,
     format_order_quantity,
     mask_order_id,
-    toss_order_label_from_row,
 )
 from domain.portfolio.symbols import is_kr_asset
 from infrastructure.toss import account_cache, auth

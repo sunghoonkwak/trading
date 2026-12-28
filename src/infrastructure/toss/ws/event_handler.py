@@ -22,10 +22,10 @@ from application.ports.contracts import (
     OperatorNotification,
     OrderAttribution,
 )
+from application.ports.order_normalization import format_toss_side_label
 from domain.order_formatting import (
     format_iso_order_time,
     format_order_quantity,
-    format_toss_side_label,
     mask_order_id,
 )
 from domain.portfolio.symbols import is_krx_symbol

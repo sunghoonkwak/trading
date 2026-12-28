@@ -20,7 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from application.ports import OrderControlService
-from domain.order_formatting import extract_order_id, mask_order_id
+from application.ports.order_normalization import extract_order_id
+from domain.order_formatting import mask_order_id
 from domain.portfolio.processing import PortfolioProcessor
 
 
