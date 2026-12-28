@@ -458,8 +458,8 @@ function initQuotesPanel() {
         createTextSpan('Time', 'quote-col-time'),
         createTextSpan('Name', 'quote-col-name'),
         createTextSpan('Ticker', 'quote-col-ticker'),
-        createTextSpan('Price(Vol)', 'quote-col-last'),
         createTextSpan('Low(%)', 'quote-col-low'),
+        createTextSpan('Price(Vol)', 'quote-col-last'),
         createTextSpan('Change(%)', 'quote-col-diff'),
         createTextSpan('High(%)', 'quote-col-high'),
         createTextSpan('My PnL', 'quote-col-pnl'),
@@ -553,7 +553,7 @@ function ensureQuoteRow(ticker, name) {
     const highEl = createTextSpan('---', 'quote-col-high quote-dim');
     const pnlEl = createTextSpan('-', 'quote-col-pnl quote-dim');
 
-    entry.append(timeEl, nameEl, tickerEl, lastEl, lowEl, diffEl, highEl, pnlEl);
+    entry.append(timeEl, nameEl, tickerEl, lowEl, lastEl, diffEl, highEl, pnlEl);
 
     const fixedIdx = tickerOrder.indexOf(ticker);
     if (fixedIdx !== -1) {
