@@ -45,6 +45,7 @@ def _restore_orders(strategy_history: Dict) -> List[Tuple[StrategyOrder, bool]]:
                 reason=order_data.get("reason", ""),
                 target_budget=order_data.get("target_budget"),
                 correlation_id=order_data.get("correlation_id"),
+                broker_order_id=order_data.get("broker_order_id"),
             )
             restored.append((order, order_data.get("success", False)))
         except Exception as error:

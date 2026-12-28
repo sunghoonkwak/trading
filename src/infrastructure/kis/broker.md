@@ -8,7 +8,9 @@ KIS API distribution under `infrastructure.kis.kis_api`.
 - Reads `ovrs_ord_psbl_amt` from overseas buying-power results as orderable
   USD.
 - Converts `StrategyOrder` `LIMIT` and `LOC` intents to KIS overseas order
-  codes.
+  codes and captures the returned `ODNO` onto `order.broker_order_id`.
+- Reconciles unresolved KIS strategy orders against overseas `inquire_ccnl`
+  results via `fetch_order_lifecycle_events`.
 - Blocks KIS REST calls before authentication when
   `KIS_ENABLE_REST_API=false`.
 - Returns a correlation-aware ambiguous result when an order call times out.

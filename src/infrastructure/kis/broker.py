@@ -2,12 +2,15 @@
 """KIS adapter for strategy trading operations."""
 
 import logging
-from typing import Tuple
+from datetime import datetime
+from typing import Any, List, Tuple
 
 import requests
 
+from application.order_lifecycle_service import BrokerOrderEvent
+from domain.order_formatting import normalize_broker_order_id
 from domain.strategy.base import OrderSide, StrategyOrder
-from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
+from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC, TZ_ET
 from infrastructure import trading_configuration as trading_config
 from infrastructure.kis.constants import (
     EXCHANGE_CODE_MAP,
@@ -18,6 +21,7 @@ from infrastructure.kis.constants import (
 ka = None
 inquire_psamount = None
 order_overseas_stock = None
+inquire_ccnl_overseas = None
 
 _ORDER_TYPE_TO_KIS = {
     ORDER_TYPE_LIMIT: ORDER_TYPE_US_LIMIT,
@@ -54,6 +58,17 @@ def _get_order_overseas_stock():
 
         order_overseas_stock = imported_order_overseas_stock
     return order_overseas_stock
+
+
+def _get_inquire_ccnl_overseas():
+    global inquire_ccnl_overseas
+    if inquire_ccnl_overseas is None:
+        from infrastructure.kis.kis_api.overseas_stock.inquire_ccnl.inquire_ccnl import (
+            inquire_ccnl as imported_inquire_ccnl,
+        )
+
+        inquire_ccnl_overseas = imported_inquire_ccnl
+    return inquire_ccnl_overseas
 
 
 def resolve_overseas_exchange_code(symbol: str) -> str:
@@ -147,6 +162,15 @@ def place_overseas_order(order: StrategyOrder) -> Tuple[bool, str]:
         )
 
         if res is not None and not res.empty:
+            row = res.iloc[0]
+            odno_col = next(
+                (key for key in ("ODNO", "odno") if key in res.columns),
+                None,
+            )
+            if odno_col is not None:
+                order_no = str(row[odno_col]).strip()
+                if order_no and order_no.lower() not in {"nan", "none"}:
+                    order.broker_order_id = order_no
             return True, "Success"
         return False, str(err)
     except requests.exceptions.Timeout:
@@ -158,3 +182,156 @@ def place_overseas_order(order: StrategyOrder) -> Tuple[bool, str]:
         return False, error_msg
     except Exception as exc:
         return False, str(exc)
+
+
+def _opt_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    text = str(value).replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    return None if parsed != parsed else parsed
+
+
+def _compact_kis_date(date_str: str) -> str:
+    digits = "".join(ch for ch in str(date_str or "") if ch.isdigit())
+    return digits[:8] if len(digits) >= 8 else ""
+
+
+def _kis_event_type_from_ccnl_row(
+    row_lower: dict[str, Any],
+    *,
+    order_date: str,
+    now_et: datetime,
+    order_type: str = "",
+) -> str:
+    filled_qty = _opt_float(row_lower.get("ft_ccld_qty")) or 0.0
+    unfilled_qty = _opt_float(row_lower.get("nccs_qty")) or 0.0
+    rvse_cncl = str(row_lower.get("rvse_cncl_dvsn") or "").strip()
+    rvse_cncl_name = str(row_lower.get("rvse_cncl_dvsn_name") or "").strip()
+    status_name = str(row_lower.get("prcs_stat_name") or "").strip()
+    rjct_rson = str(row_lower.get("rjct_rson") or "").strip()
+    rjct_name = str(row_lower.get("rjct_rson_name") or "").strip()
+    after_market_ext = str(row_lower.get("usa_amk_exts_rqst_yn") or "").strip().upper()
+
+    if rjct_rson or rjct_name or "거부" in status_name:
+        return "REJECTED"
+    if filled_qty > 0 and unfilled_qty <= 0:
+        return "FILL"
+    if filled_qty > 0 and unfilled_qty > 0:
+        return "PARTIAL_FILL"
+    if rvse_cncl == "02" or "취소" in rvse_cncl_name or "취소" in status_name:
+        return "CANCELED"
+    today_et = now_et.strftime("%Y%m%d")
+    if unfilled_qty <= 0 and order_date:
+        if order_date < today_et:
+            return "EXPIRED"
+        if order_date == today_et:
+            is_loc = str(order_type or "").strip().upper() == ORDER_TYPE_LOC
+            if (is_loc or after_market_ext == "N") and now_et.hour >= 16:
+                return "EXPIRED"
+            if now_et.hour >= 20:
+                return "EXPIRED"
+    return "OPEN"
+
+
+def fetch_order_lifecycle_events(
+    unresolved_orders: List[dict[str, Any]],
+) -> List[BrokerOrderEvent]:
+    """Query KIS overseas ``inquire_ccnl`` for unresolved strategy orders."""
+    if not unresolved_orders or not trading_config.is_kis_rest_api_enabled():
+        return []
+
+    dates = sorted(
+        compact
+        for item in unresolved_orders
+        if (compact := _compact_kis_date(str(item.get("date") or "")))
+    )
+    if not dates:
+        return []
+
+    order_type_by_id: dict[str, str] = {}
+    for item in unresolved_orders:
+        order_type = str(item.get("order_type") or "").strip().upper()
+        for candidate in (
+            item.get("broker_order_id"),
+            *(item.get("previous_broker_order_ids") or ()),
+        ):
+            norm = normalize_broker_order_id("kis", candidate)
+            if norm:
+                order_type_by_id[norm] = order_type
+    if not order_type_by_id:
+        return []
+
+    now_et = datetime.now(TZ_ET)
+    today_et = now_et.strftime("%Y%m%d")
+    trenv = _get_kis_auth().getTREnv()
+    df = _get_inquire_ccnl_overseas()(
+        cano=trenv.my_acct,
+        acnt_prdt_cd=trenv.my_prod,
+        pdno="%",
+        ord_strt_dt=dates[0],
+        ord_end_dt=max(dates[-1], today_et),
+        sll_buy_dvsn="00",
+        ccld_nccs_dvsn="00",
+        ovrs_excg_cd="NASD",
+        sort_sqn="DS",
+        ord_dt="",
+        ord_gno_brno="",
+        odno="",
+        env_dv="real",
+    )
+    if df is None or df.empty:
+        return []
+
+    events: List[BrokerOrderEvent] = []
+    for _, row in df.iterrows():
+        row_lower = {str(k).lower(): v for k, v in row.items()}
+        odno = str(row_lower.get("odno") or "").strip()
+        orgn_odno = str(row_lower.get("orgn_odno") or "").strip()
+        norm_odno = normalize_broker_order_id("kis", odno)
+        norm_orgn = normalize_broker_order_id("kis", orgn_odno)
+        if norm_odno in order_type_by_id:
+            matched_order_type = order_type_by_id[norm_odno]
+        elif norm_orgn in order_type_by_id:
+            matched_order_type = order_type_by_id[norm_orgn]
+        else:
+            continue
+
+        order_date = _compact_kis_date(str(row_lower.get("ord_dt") or ""))
+        ord_tmd = str(row_lower.get("ord_tmd") or "").strip()
+        event_time = None
+        if len(order_date) == 8 and len(ord_tmd) >= 6:
+            event_time = (
+                f"{order_date[:4]}-{order_date[4:6]}-{order_date[6:8]} "
+                f"{ord_tmd[:2]}:{ord_tmd[2:4]}:{ord_tmd[4:6]}"
+            )
+
+        event_type = _kis_event_type_from_ccnl_row(
+            row_lower,
+            order_date=order_date,
+            now_et=now_et,
+            order_type=matched_order_type,
+        )
+        rjct_reason = str(
+            row_lower.get("rjct_rson_name") or row_lower.get("rjct_rson") or ""
+        ).strip() or None
+        events.append(
+            BrokerOrderEvent(
+                broker="kis",
+                order_id=odno,
+                original_order_id=orgn_odno or None,
+                event_type=event_type,
+                filled_qty=_opt_float(row_lower.get("ft_ccld_qty")),
+                filled_price=_opt_float(row_lower.get("ft_ccld_unpr3")),
+                is_cumulative=True,
+                filled_amount=_opt_float(row_lower.get("ft_ccld_amt3")),
+                event_time=event_time,
+                reason=rjct_reason,
+            )
+        )
+    return events

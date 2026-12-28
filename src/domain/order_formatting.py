@@ -123,6 +123,25 @@ def extract_order_id(row_lower: Mapping[str, Any]) -> str:
     return str(found) if found is not None else ""
 
 
+def normalize_broker_order_id(broker: str, order_id: Any) -> str:
+    """Normalize a broker order ID for reliable cross-endpoint matching.
+
+    KIS numeric order numbers (``ODNO`` / ``ODER_NO`` / ``OODER_NO``) may vary
+    in zero-padding between REST and WebSocket payloads, so all-digit KIS IDs
+    are canonicalized without leading zeros. Toss IDs are opaque tokens and are
+    matched verbatim after stripping whitespace.
+    """
+    if _is_missing(order_id):
+        return ""
+    text = str(order_id).strip()
+    if not text or text in _EMPTY_SENTINELS:
+        return ""
+    if str(broker or "").strip().lower() == "kis" and text.isascii() and text.isdigit():
+        stripped = text.lstrip("0")
+        return stripped or "0"
+    return text
+
+
 def format_iso_order_time(value: Any) -> Optional[str]:
     """Extract ``HH:MM:SS`` from an ISO-8601 timestamp string."""
     if _is_missing(value):

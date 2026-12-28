@@ -1,7 +1,11 @@
 """Application use cases for running configured trading strategies."""
 
 from collections.abc import Callable
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, ContextManager
+
+from application.order_lifecycle_service import merge_order_lifecycle_fields
+from domain.order_formatting import normalize_broker_order_id
 
 
 class StrategyHistoryPersistenceError(RuntimeError):
@@ -106,10 +110,12 @@ class StrategyHistoryService:
         load: Callable[[], list[dict[str, Any]]],
         save: Callable[[list[dict[str, Any]]], bool],
         broker_name: str | None = None,
+        lock: Callable[[], ContextManager[Any]] = nullcontext,
     ) -> None:
         self._load = load
         self._save = save
         self._broker_name = broker_name
+        self._lock = lock
 
     def _load_document(self) -> list[dict[str, Any]]:
         history = self._load()
@@ -142,7 +148,8 @@ class StrategyHistoryService:
 
     def load_history(self) -> list[dict[str, Any]]:
         """Load the established list-shaped history document."""
-        history = self._load_document()
+        with self._lock():
+            history = self._load_document()
         if self._broker_name is None:
             return history
         scoped = []
@@ -158,37 +165,38 @@ class StrategyHistoryService:
 
     def clear_date(self, target_date: str) -> dict[str, Any]:
         """Remove one date's strategy history entry for the active scope."""
-        history = self._load_document()
-        if self._broker_name is None:
-            updated = [
-                entry
-                for entry in history
-                if not (isinstance(entry, dict) and entry.get("date") == target_date)
-            ]
-            removed = len(updated) != len(history)
-        else:
-            updated = []
-            removed = False
-            for entry in history:
-                if not (isinstance(entry, dict) and entry.get("date") == target_date):
-                    updated.append(entry)
-                    continue
-                brokers = entry.get("brokers")
-                if isinstance(brokers, dict) and self._broker_name in brokers:
-                    remaining_brokers = {
-                        name: data
-                        for name, data in brokers.items()
-                        if name != self._broker_name
-                    }
-                    removed = True
-                    if remaining_brokers:
-                        updated.append({**entry, "brokers": remaining_brokers})
-                else:
-                    updated.append(entry)
+        with self._lock():
+            history = self._load_document()
+            if self._broker_name is None:
+                updated = [
+                    entry
+                    for entry in history
+                    if not (isinstance(entry, dict) and entry.get("date") == target_date)
+                ]
+                removed = len(updated) != len(history)
+            else:
+                updated = []
+                removed = False
+                for entry in history:
+                    if not (isinstance(entry, dict) and entry.get("date") == target_date):
+                        updated.append(entry)
+                        continue
+                    brokers = entry.get("brokers")
+                    if isinstance(brokers, dict) and self._broker_name in brokers:
+                        remaining_brokers = {
+                            name: data
+                            for name, data in brokers.items()
+                            if name != self._broker_name
+                        }
+                        removed = True
+                        if remaining_brokers:
+                            updated.append({**entry, "brokers": remaining_brokers})
+                    else:
+                        updated.append(entry)
 
-        if removed and not self._save(updated):
-            raise RuntimeError("Failed to save strategy_history.json.")
-        return {"date": target_date, "removed": removed}
+            if removed and not self._save(updated):
+                raise RuntimeError("Failed to save strategy_history.json.")
+            return {"date": target_date, "removed": removed}
 
     def _upsert_date_container(
         self,
@@ -204,6 +212,28 @@ class StrategyHistoryService:
             history.insert(0, entry)
         return self._strategy_container(entry)
 
+    def _find_matching_previous_order(
+        self,
+        previous_orders: list[Any],
+        order: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        correlation_id = order.get("correlation_id")
+        if correlation_id:
+            for prev in previous_orders:
+                if isinstance(prev, dict) and prev.get("correlation_id") == correlation_id:
+                    return prev
+        broker_key = self._broker_name or ""
+        norm_id = normalize_broker_order_id(broker_key, order.get("broker_order_id"))
+        if norm_id:
+            for prev in previous_orders:
+                if (
+                    isinstance(prev, dict)
+                    and normalize_broker_order_id(broker_key, prev.get("broker_order_id"))
+                    == norm_id
+                ):
+                    return prev
+        return None
+
     def save_strategy(
         self,
         date: str,
@@ -211,14 +241,62 @@ class StrategyHistoryService:
         strategy_data: dict[str, Any],
     ) -> None:
         """Upsert one strategy result and retain the newest 200 dates."""
-        history = self._load_document()
-        strategy_container = self._upsert_date_container(history, date)
-        previous = strategy_container.get(strategy_key, {})
-        if strategy_key == "raoeo" and previous.get("cash_funding_results"):
-            strategy_data.setdefault("cash_funding_results", previous["cash_funding_results"])
-        strategy_container[strategy_key] = strategy_data
-        if not self._save(history[:200]):
-            raise StrategyHistoryPersistenceError("Failed to save strategy history.")
+        with self._lock():
+            history = self._load_document()
+            strategy_container = self._upsert_date_container(history, date)
+            previous = strategy_container.get(strategy_key, {})
+            if strategy_key == "raoeo" and isinstance(previous, dict) and previous.get(
+                "cash_funding_results"
+            ):
+                strategy_data.setdefault(
+                    "cash_funding_results", previous["cash_funding_results"]
+                )
+            previous_orders = (
+                previous.get("orders", []) if isinstance(previous, dict) else []
+            )
+            if previous_orders and isinstance(strategy_data.get("orders"), list):
+                merged_orders = []
+                for order in strategy_data["orders"]:
+                    if isinstance(order, dict):
+                        matched = self._find_matching_previous_order(previous_orders, order)
+                        if matched is not None:
+                            order = merge_order_lifecycle_fields(matched, order)
+                    merged_orders.append(order)
+                strategy_data = {**strategy_data, "orders": merged_orders}
+            strategy_container[strategy_key] = strategy_data
+            if not self._save(history[:200]):
+                raise StrategyHistoryPersistenceError("Failed to save strategy history.")
+
+    def update_order_submission(
+        self,
+        date: str,
+        strategy_key: str,
+        record: dict[str, Any],
+        *,
+        is_cash_funding: bool = False,
+    ) -> None:
+        """Immediately persist one order's broker ID right after submission."""
+        correlation_id = record.get("correlation_id")
+        if not correlation_id:
+            return
+        with self._lock():
+            history = self._load_document()
+            strategy_container = self._upsert_date_container(history, date)
+            target_section = strategy_container.get(strategy_key)
+            if not isinstance(target_section, dict):
+                return
+            bucket_name = "cash_funding_results" if is_cash_funding else "orders"
+            bucket = target_section.get(bucket_name)
+            if not isinstance(bucket, list):
+                return
+            for index, existing in enumerate(bucket):
+                if isinstance(existing, dict) and existing.get("correlation_id") == correlation_id:
+                    bucket[index] = merge_order_lifecycle_fields(existing, record)
+                    if not self._save(history[:200]):
+                        raise StrategyHistoryPersistenceError(
+                            "Failed to persist submitted broker order ID."
+                        )
+                    return
 
     def save_cash_funding_result(
         self,
@@ -226,23 +304,29 @@ class StrategyHistoryService:
         record: dict[str, Any],
     ) -> list[dict[str, Any]]:
         """Upsert a manual RAOEO cash-funding result by correlation ID."""
-        history = self._load_document()
-        strategy_container = self._upsert_date_container(history, date)
-        raoeo_data = strategy_container.setdefault("raoeo", {"orders": []})
-        results = raoeo_data.setdefault("cash_funding_results", [])
-        correlation_id = record.get("correlation_id")
-        existing = next(
-            (
-                index
-                for index, previous in enumerate(results)
-                if correlation_id and previous.get("correlation_id") == correlation_id
-            ),
-            None,
-        )
-        if existing is None:
-            results.append(record)
-        else:
-            results[existing] = record
-        if not self._save(history[:200]):
-            raise StrategyHistoryPersistenceError("Failed to save cash funding history.")
-        return results
+        with self._lock():
+            history = self._load_document()
+            strategy_container = self._upsert_date_container(history, date)
+            raoeo_data = strategy_container.setdefault("raoeo", {"orders": []})
+            results = raoeo_data.setdefault("cash_funding_results", [])
+            correlation_id = record.get("correlation_id")
+            existing = next(
+                (
+                    index
+                    for index, previous in enumerate(results)
+                    if correlation_id and previous.get("correlation_id") == correlation_id
+                ),
+                None,
+            )
+            if existing is None:
+                results.append(record)
+            else:
+                prev = results[existing]
+                results[existing] = (
+                    merge_order_lifecycle_fields(prev, record)
+                    if isinstance(prev, dict)
+                    else record
+                )
+            if not self._save(history[:200]):
+                raise StrategyHistoryPersistenceError("Failed to save cash funding history.")
+            return results

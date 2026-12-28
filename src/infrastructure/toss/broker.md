@@ -10,7 +10,10 @@ Invest Open API.
   unsupported sides, non-positive quantities, negative prices, non-positive
   `BUY` prices, and non-positive `LOC` prices before network calls.
 - Converts strategy `LOC` intent to Toss `LIMIT` with `timeInForce=CLS`, and
-  `LIMIT` `SELL` with `price=0` to `MARKET`.
+  `LIMIT` `SELL` with `price=0` to `MARKET`, capturing the returned `orderId`
+  onto `order.broker_order_id`.
+- Reconciles unresolved Toss strategy orders via `GET /api/v1/orders/{orderId}`
+  in `fetch_order_lifecycle_events`.
 - Returns a correlation-aware `[AMBIGUOUS]` result when an order call times
   out so strategy recovery can reconcile before retrying.
 - When `TOSS_ENABLE_BUY_WARNING_GUARD` is enabled, checks

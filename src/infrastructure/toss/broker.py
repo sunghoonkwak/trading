@@ -2,15 +2,17 @@
 """Application-owned facade for Toss strategy trading operations."""
 
 import logging
-from typing import Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
+from application.order_lifecycle_service import BrokerOrderEvent
+from domain.order_formatting import mask_order_id
 from domain.strategy.base import OrderSide, StrategyOrder
 from domain.strategy.constants import ORDER_TYPE_LIMIT, ORDER_TYPE_LOC
 from infrastructure import trading_configuration as trading_config
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import load_access_token
 from infrastructure.toss.client import TossTimeoutError, parse_toss_float
-from infrastructure.toss.rest.orders import create_order, get_buying_power
+from infrastructure.toss.rest.orders import create_order, get_buying_power, get_order
 from infrastructure.toss.rest.stocks import get_stock_warnings
 
 _BLOCKING_BUY_WARNING_TYPES = frozenset({
@@ -108,12 +110,16 @@ def place_order(order: StrategyOrder) -> Tuple[bool, str]:
                 )
                 return False, warning_reason
         account_seq = get_default_account_seq(access_token)
-        create_order(
+        result = create_order(
             account_seq=account_seq,
             access_token=access_token,
             client_order_id=order.correlation_id,
             **payload,
         )
+        if isinstance(result, dict):
+            order_id = str(result.get("orderId", "") or "").strip()
+            if order_id:
+                order.broker_order_id = order_id
         return True, "Success"
     except (TossTimeoutError, TimeoutError):
         error_msg = (
@@ -125,3 +131,88 @@ def place_order(order: StrategyOrder) -> Tuple[bool, str]:
     except Exception as exc:
         logging.error("[Toss] Strategy order failed for %s: %s", order.symbol, exc)
         return False, str(exc)
+
+
+_TOSS_STATUS_TO_EVENT = {
+    "PENDING": "OPEN",
+    "PENDING_CANCEL": "OPEN",
+    "PENDING_REPLACE": "OPEN",
+    "PARTIAL_FILLED": "PARTIAL_FILL",
+    "FILLED": "FILL",
+    "CANCELED": "CANCELED",
+    "REJECTED": "REJECTED",
+    "REPLACED": "REPLACED",
+}
+
+
+def _opt_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    text = str(value).replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    return None if parsed != parsed else parsed
+
+
+def fetch_order_lifecycle_events(
+    unresolved_orders: List[Dict[str, Any]],
+) -> List[BrokerOrderEvent]:
+    """Query Toss ``GET /api/v1/orders/{orderId}`` for unresolved strategy orders."""
+    if not unresolved_orders:
+        return []
+    access_token = load_access_token()
+    account_seq = get_default_account_seq(access_token)
+    events: List[BrokerOrderEvent] = []
+
+    for item in unresolved_orders:
+        order_id = str(item.get("broker_order_id") or "").strip()
+        if not order_id:
+            continue
+        try:
+            detail = get_order(
+                order_id=order_id,
+                account_seq=account_seq,
+                access_token=access_token,
+            )
+        except Exception as exc:
+            logging.warning(
+                "[Toss] Reconcile get_order failed for %s: %s",
+                mask_order_id(order_id),
+                exc,
+            )
+            continue
+
+        if not isinstance(detail, dict):
+            continue
+        status = str(detail.get("status") or "").strip().upper()
+        event_type = _TOSS_STATUS_TO_EVENT.get(status)
+        if not event_type:
+            continue
+        execution = detail.get("execution")
+        exec_map = execution if isinstance(execution, dict) else {}
+        events.append(
+            BrokerOrderEvent(
+                broker="toss",
+                order_id=str(detail.get("orderId") or order_id).strip(),
+                event_type=event_type,
+                filled_qty=_opt_float(exec_map.get("filledQuantity")),
+                filled_price=_opt_float(exec_map.get("averageFilledPrice")),
+                is_cumulative=True,
+                filled_amount=_opt_float(exec_map.get("filledAmount")),
+                commission=_opt_float(exec_map.get("commission")),
+                tax=_opt_float(exec_map.get("tax")),
+                event_time=(
+                    str(exec_map.get("filledAt") or "").strip()
+                    or str(detail.get("canceledAt") or "").strip()
+                    or str(detail.get("orderedAt") or "").strip()
+                    or None
+                ),
+                filled_at=str(exec_map.get("filledAt") or "").strip() or None,
+                canceled_at=str(detail.get("canceledAt") or "").strip() or None,
+            )
+        )
+    return events

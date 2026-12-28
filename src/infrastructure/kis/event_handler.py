@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Packet handling infrastructure for KIS WebSocket events."""
+import html
 import logging
 from collections import OrderedDict
 from datetime import datetime
@@ -9,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from application.order_lifecycle_service import BrokerOrderEvent, OrderAttribution
 from domain.order_formatting import mask_order_id
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
@@ -23,14 +25,74 @@ from infrastructure.trading_configuration import strip_market_prefix
 _MAX_RECENT_ORDER_EVENTS = 1_000
 _recent_order_events: OrderedDict[tuple[str, ...], None] = OrderedDict()
 _notification_sender = None
+_order_event_recorder = None
 _order_sync_lock = Lock()
 _order_sync_running = False
+
+_KIS_TAG_TO_LIFECYCLE = {
+    "ODR": "OPEN",
+    "EXE": "FILL",
+    "CAN": "CANCELED",
+    "COR": "REPLACED",
+    "REJ": "REJECTED",
+}
 
 
 def configure_notification_sender(sender) -> None:
     """Inject notification delivery after the control plane starts."""
     global _notification_sender
     _notification_sender = sender
+
+
+def configure_order_event_recorder(recorder) -> None:
+    """Inject strategy-order lifecycle recorder for KIS WebSocket order events."""
+    global _order_event_recorder
+    _order_event_recorder = recorder
+
+
+def _record_order_event(
+    *,
+    order_no: str,
+    orig_order_no: str,
+    order_val: str,
+    qty_v: float | None,
+    price_v: float | None,
+    time_v: str,
+    reason: str | None = None,
+) -> tuple[bool, OrderAttribution | None]:
+    if _order_event_recorder is None:
+        return False, None
+    lifecycle_type = _KIS_TAG_TO_LIFECYCLE.get(order_val)
+    if not lifecycle_type:
+        return True, None
+    clean_orig = str(orig_order_no or "").strip()
+    if clean_orig and clean_orig.isdigit() and clean_orig.lstrip("0") == "":
+        clean_orig = ""
+    fill_key = (
+        f"{order_no}:{time_v}:{qty_v}:{price_v}"
+        if lifecycle_type == "FILL"
+        else None
+    )
+    event = BrokerOrderEvent(
+        broker="kis",
+        order_id=str(order_no or "").strip(),
+        original_order_id=clean_orig or None,
+        event_type=lifecycle_type,
+        filled_qty=qty_v if lifecycle_type == "FILL" else None,
+        filled_price=price_v if lifecycle_type == "FILL" else None,
+        is_cumulative=False,
+        reason=reason or None,
+        fill_key=fill_key,
+    )
+    try:
+        return True, _order_event_recorder(event)
+    except Exception as exc:
+        logging.warning(
+            "[KIS] Failed to record order lifecycle event for %s: %s",
+            mask_order_id(order_no),
+            exc,
+        )
+        return True, None
 
 
 def _send_notification(message: str) -> None:
@@ -369,8 +431,33 @@ def _handle_domestic_order(row) -> bool:
         fixed_name = get_fixed_width(name, 20)
         side_code = "BUY" if row['SELN_BYOV_CLS'] == '02' else "SEL"
 
-        msg = (f"{time_s}|{side_code}|{order_val}|{fixed_name}|{code:<6}|"
-               f"Qty:{qty:>6}|Prc:{price:>9}|No:{mask_order_id(order_no)}{extra_info}")
+        def _parse_dom_num(raw):
+            try:
+                return float(str(raw).replace(",", "").strip())
+            except (TypeError, ValueError):
+                return None
+
+        recorder_enabled, attribution = _record_order_event(
+            order_no=str(order_no),
+            orig_order_no=str(row.get("OODER_NO", "")),
+            order_val=order_val,
+            qty_v=_parse_dom_num(row.get("CNTG_QTY")),
+            price_v=_parse_dom_num(row.get("CNTG_UNPR")),
+            time_v=str(time_v),
+            reason=str(row.get("RM", "")).strip() or None,
+        )
+        origin_prefix = (
+            f"[KIS][{attribution.label}]"
+            if attribution is not None
+            else ("[KIS][MANUAL]" if recorder_enabled else "")
+        )
+
+        msg = (
+            f"{time_s}|{side_code}|{order_val}|"
+            f"{f'{origin_prefix}|' if origin_prefix else ''}"
+            f"{fixed_name}|{code:<6}|"
+            f"Qty:{qty:>6}|Prc:{price:>9}|No:{mask_order_id(order_no)}{extra_info}"
+        )
         logging.info(msg)
 
         # Use descriptive side text if available
@@ -382,11 +469,15 @@ def _handle_domestic_order(row) -> bool:
 
         # Notify via alert area
         tag = order_val
-        add_alert(f"[{tag}] {side} {code} {qty} @ {price}", level="INFO" if tag != "REJ" else "ERROR")
+        add_alert(
+            f"{origin_prefix}[{tag}] {side} {code} {qty} @ {price}",
+            level="INFO" if tag != "REJ" else "ERROR",
+        )
 
         # Send to Telegram
         emoji = {"ODR": "📝", "EXE": "✅", "CAN": "❌", "COR": "✏️", "REJ": "🚫"}.get(tag, "📌")
-        _send_notification(f"{emoji} <b>{tag}</b> {side} {name}\nQty: {qty} @ {price}")
+        tg_header = f"{html.escape(origin_prefix)} {tag}" if origin_prefix else tag
+        _send_notification(f"{emoji} <b>{tg_header}</b> {side} {name}\nQty: {qty} @ {price}")
 
         # Immediate UI update: remove from list if canceled or executed
         if tag in ["CAN", "EXE"]:
@@ -485,17 +576,39 @@ def _handle_overseas_order(tr_id: str, row) -> bool:
         name = cfg.get("name", row.get('CNTG_ISNM', 'Unknown')).strip()
         fixed_name = get_fixed_width(name, 20)
 
-        msg = (f"{time_s}|{side}|{order_val}|{fixed_name}|{code:<8}|"
-               f"Qty:{qty:>6}|Prc:{price:>9}|No:{mask_order_id(order_no)}")
+        recorder_enabled, attribution = _record_order_event(
+            order_no=order_no,
+            orig_order_no=str(row.get("OODER_NO", "")),
+            order_val=order_val,
+            qty_v=qty_v,
+            price_v=price_v,
+            time_v=time_v,
+        )
+        origin_prefix = (
+            f"[KIS][{attribution.label}]"
+            if attribution is not None
+            else ("[KIS][MANUAL]" if recorder_enabled else "")
+        )
+
+        msg = (
+            f"{time_s}|{side}|{order_val}|"
+            f"{f'{origin_prefix}|' if origin_prefix else ''}"
+            f"{fixed_name}|{code:<8}|"
+            f"Qty:{qty:>6}|Prc:{price:>9}|No:{mask_order_id(order_no)}"
+        )
         logging.info(msg)
 
         # Notify via alert area
         tag = order_val
-        add_alert(f"[{tag}] {side} {code} {qty} @ {price}", level="INFO" if tag != "REJ" else "ERROR")
+        add_alert(
+            f"{origin_prefix}[{tag}] {side} {code} {qty} @ {price}",
+            level="INFO" if tag != "REJ" else "ERROR",
+        )
 
         # Send to Telegram
         emoji = {"ODR": "📝", "EXE": "✅", "CAN": "❌", "COR": "✏️", "REJ": "🚫"}.get(tag, "📌")
-        _send_notification(f"{emoji} <b>{tag}</b> {side} {code}\nQty: {qty} @ {price}")
+        tg_header = f"{html.escape(origin_prefix)} {tag}" if origin_prefix else tag
+        _send_notification(f"{emoji} <b>{tg_header}</b> {side} {code}\nQty: {qty} @ {price}")
 
         # Immediate UI update: remove from list if canceled or executed
         if tag in ["CAN", "EXE"]:

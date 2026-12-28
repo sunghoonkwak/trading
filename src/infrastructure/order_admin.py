@@ -23,6 +23,44 @@ class OpenOrderFetchError(RuntimeError):
     """Raised when no configured broker can provide open-order data."""
 
 
+_order_modified_callback = None
+
+
+def configure_order_modified_callback(callback) -> None:
+    """Register callback ``(broker, old_order_id, new_order_id)`` for modified orders."""
+    global _order_modified_callback
+    _order_modified_callback = callback
+
+
+def _notify_order_modified(
+    market: str,
+    old_order_no: str,
+    res_df: Optional[pd.DataFrame],
+) -> None:
+    if _order_modified_callback is None or res_df is None or res_df.empty:
+        return
+    row_lower = {str(k).lower(): v for k, v in res_df.iloc[0].items()}
+    new_order_no = _first_present(
+        row_lower.get("orderid"),
+        row_lower.get("odno"),
+        row_lower.get("ord_no"),
+        default="",
+    )
+    new_order_str = str(new_order_no or "").strip()
+    if not new_order_str or new_order_str == str(old_order_no).strip():
+        return
+    broker = "toss" if str(market or "").strip().upper() == "TOSS" else "kis"
+    try:
+        _order_modified_callback(broker, str(old_order_no), new_order_str)
+    except Exception as exc:
+        logging.warning(
+            "[OrderAdmin] Failed to link replaced order %s -> %s: %s",
+            _mask_order_id(old_order_no),
+            _mask_order_id(new_order_str),
+            exc,
+        )
+
+
 def _get_trenv():
     from infrastructure.kis.kis_api import kis_auth as ka
 
@@ -522,6 +560,8 @@ def execute_manage_action(
         )
 
         if res_df is not None:
+            if action_type == "1":
+                _notify_order_modified(market, str(order_no), res_df)
             logging.info(
                 "[OrderAdmin] %s success: %s | Msg: %s",
                 action_name,

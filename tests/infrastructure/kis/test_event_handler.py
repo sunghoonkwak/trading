@@ -323,3 +323,75 @@ def test_kis_order_logs_mask_raw_order_numbers(monkeypatch, caplog):
     assert "0001122334" not in caplog.text
     assert "No:***2334" in caplog.text
     assert "Skipping duplicate KIS order event: ***2334" in caplog.text
+
+
+def test_kis_overseas_order_tags_strategy_and_manual_when_recorder_configured(
+    monkeypatch,
+):
+    from application.order_lifecycle_service import OrderAttribution
+
+    effects = _capture_domestic_order_effects(monkeypatch)
+    recorded_events = []
+
+    def fake_recorder(event):
+        recorded_events.append(event)
+        if event.order_id == "0030123456":
+            return OrderAttribution(
+                broker="kis",
+                date="2026-12-28",
+                strategy_key="raoeo",
+                label="RAOEO",
+                reason="RAOEO Buy",
+                correlation_id="corr-1",
+                execution_status="FILLED",
+            )
+        return None
+
+    kis_event_handler.configure_order_event_recorder(fake_recorder)
+    try:
+        strategy_row = pd.DataFrame(
+            [
+                {
+                    "STCK_SHRN_ISCD": "SOXL",
+                    "STCK_CNTG_HOUR": "101500",
+                    "CNTG_YN": "2",
+                    "RCTF_CLS": "00",
+                    "RFUS_YN": "N",
+                    "ODER_NO": "0030123456",
+                    "OODER_NO": "0000000000",
+                    "SELN_BYOV_CLS": "02",
+                    "CNTG_QTY": "5",
+                    "CNTG_UNPR": "254000",
+                }
+            ]
+        )
+        manual_row = pd.DataFrame(
+            [
+                {
+                    "STCK_SHRN_ISCD": "AAPL",
+                    "STCK_CNTG_HOUR": "101600",
+                    "CNTG_YN": "2",
+                    "RCTF_CLS": "00",
+                    "RFUS_YN": "N",
+                    "ODER_NO": "0030999999",
+                    "OODER_NO": "0000000000",
+                    "SELN_BYOV_CLS": "02",
+                    "CNTG_QTY": "1",
+                    "CNTG_UNPR": "2000000",
+                }
+            ]
+        )
+        kis_event_handler.on_result(None, "H0GSCNI0", strategy_row, {})
+        kis_event_handler.on_result(None, "H0GSCNI0", manual_row, {})
+    finally:
+        kis_event_handler.configure_order_event_recorder(None)
+
+    assert len(recorded_events) == 2
+    assert recorded_events[0].order_id == "0030123456"
+    assert recorded_events[0].original_order_id is None
+    assert recorded_events[0].filled_qty == 5.0
+    assert recorded_events[0].filled_price == 25.4
+    assert "[KIS][RAOEO] EXE" in effects["notifications"][0]
+    assert "[KIS][MANUAL] EXE" in effects["notifications"][1]
+    assert effects["alerts"][0][0][0].startswith("[KIS][RAOEO][EXE]")
+    assert effects["alerts"][1][0][0].startswith("[KIS][MANUAL][EXE]")

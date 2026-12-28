@@ -8,9 +8,10 @@ strategy execution and manual cash funding to dedicated modules.
 """
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Tuple
 
 from application import strategy_cash_funding, strategy_runners
 from application.order_report_service import OrderReportService
@@ -82,6 +83,7 @@ class StrategyExecutionDependencies:
     get_market_status: Callable[[str], Dict[str, Any]]
     orderable_usd_cache: Dict[str, float] = field(default_factory=dict)
     history_broker_name: str | None = None
+    history_lock: Callable[[], ContextManager[Any]] = nullcontext
 
 
 class StrategyExecutionRuntime:
@@ -279,6 +281,7 @@ def _history_service_for(
         load=dependencies.load_history,
         save=dependencies.save_history,
         broker_name=dependencies.history_broker_name,
+        lock=dependencies.history_lock,
     )
 
 

@@ -19,6 +19,7 @@ class DurableOrderSubmissionService:
         *,
         persist_intent: Callable[[list[StrategyOrder]], None],
         persist_outcome: Callable[[list[dict[str, Any]]], None] | None = None,
+        persist_order_result: Callable[[dict[str, Any]], None] | None = None,
         sell_first: bool = False,
         sell_wait_seconds: int = 0,
     ) -> list[dict[str, Any]]:
@@ -32,6 +33,7 @@ class DurableOrderSubmissionService:
             orders,
             sell_first=sell_first,
             sell_wait_seconds=sell_wait_seconds,
+            on_order_result=persist_order_result,
         )
         if persist_outcome is not None:
             persist_outcome(results)

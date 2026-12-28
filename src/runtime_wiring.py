@@ -1,8 +1,55 @@
 # -*- coding: utf-8 -*-
 """Composition-root wiring helpers used exclusively by ``src/main.py``."""
 
+import logging
 import os
-from typing import Any, Callable
+import threading
+from typing import Any, Callable, Iterable
+
+
+def build_order_lifecycle_service() -> Any:
+    """Compose the shared strategy-order lifecycle tracker backed by strategy_history.json."""
+    from application.order_lifecycle_service import OrderLifecycleService
+    from infrastructure.config import ConfigFile, file_lock, load_json, save_json
+
+    return OrderLifecycleService(
+        load=lambda: load_json(ConfigFile.STRATEGY_HISTORY, default=[], strict=True),
+        save=lambda history: save_json(ConfigFile.STRATEGY_HISTORY, history),
+        lock=lambda: file_lock(ConfigFile.STRATEGY_HISTORY),
+    )
+
+
+def build_order_reconciler(order_lifecycle_service: Any) -> Callable[..., dict[str, int]]:
+    """Return a best-effort REST reconciler for unresolved strategy orders."""
+    from infrastructure import trading_configuration as trading_config
+    from infrastructure.kis import broker as kis_broker
+    from infrastructure.toss import broker as toss_broker
+
+    def reconcile(brokers: Iterable[str] | None = None) -> dict[str, int]:
+        targets = tuple(brokers) if brokers is not None else ("toss", "kis")
+        results: dict[str, int] = {}
+        for broker_name in targets:
+            key = str(broker_name).strip().lower()
+            try:
+                if key == "toss":
+                    results["toss"] = order_lifecycle_service.reconcile_orders(
+                        "toss",
+                        toss_broker.fetch_order_lifecycle_events,
+                    )
+                elif key == "kis":
+                    if not trading_config.is_kis_rest_api_enabled():
+                        results["kis"] = 0
+                        continue
+                    results["kis"] = order_lifecycle_service.reconcile_orders(
+                        "kis",
+                        kis_broker.fetch_order_lifecycle_events,
+                    )
+            except Exception as exc:
+                logging.warning("[OrderReconcile] %s reconcile failed: %s", key, exc)
+                results[key] = 0
+        return results
+
+    return reconcile
 
 
 def configure_gsheet_source(config_root: str) -> None:
@@ -104,7 +151,7 @@ def build_strategy_execution_runtime(
         StrategyExecutionRuntime,
     )
     from infrastructure import market_data, market_signals
-    from infrastructure.config import ConfigFile, load_json, save_json
+    from infrastructure.config import ConfigFile, file_lock, load_json, save_json
     from infrastructure.kis import broker as kis_broker
     from infrastructure.toss import broker as toss_broker
 
@@ -137,6 +184,7 @@ def build_strategy_execution_runtime(
             portfolio_reader_factory=portfolio_reader_factory,
             get_market_status=market_signals.get_us_market_status,
             history_broker_name=broker_name,
+            history_lock=lambda: file_lock(ConfigFile.STRATEGY_HISTORY),
         )
         runtimes[broker_name] = StrategyExecutionRuntime(dependencies)
     return MultiBrokerStrategyExecutionRuntime(
@@ -270,6 +318,7 @@ def build_toss_websocket_runtime(
     display_module: Any,
     trading_config: Any = None,
     quote_tracker: Any = None,
+    order_lifecycle_service: Any = None,
 ) -> tuple[Any, Any]:
     """Compose the Toss WebSocket client and non-blocking order/trade handler."""
     from infrastructure import trading_configuration as default_trading_config
@@ -321,11 +370,33 @@ def build_toss_websocket_runtime(
         alert_publisher=display_module.add_alert,
         stock_info_lookup=config_module.get_stock_info,
         trade_handler=tracker.handle_trade_frame,
+        order_event_recorder=(
+            order_lifecycle_service.record_broker_event
+            if order_lifecycle_service is not None
+            else None
+        ),
     )
+
+    reconcile_toss = (
+        build_order_reconciler(order_lifecycle_service)
+        if order_lifecycle_service is not None
+        else None
+    )
+
+    def on_reconnected() -> None:
+        event_handler.schedule_open_order_sync()
+        if reconcile_toss is not None:
+            threading.Thread(
+                target=reconcile_toss,
+                kwargs={"brokers": ("toss",)},
+                daemon=True,
+                name="TossOrderReconcileThread",
+            ).start()
+
     ws_client = TossWebSocketClient(
         on_message=event_handler.handle_frame,
         subscription_provider=build_subscriptions,
-        on_reconnected=event_handler.schedule_open_order_sync,
+        on_reconnected=on_reconnected,
         on_subscribed=warm_up_subscribed_trades,
         on_state_change=publish_toss_ws_state,
         on_alert=display_module.add_alert,
@@ -334,11 +405,17 @@ def build_toss_websocket_runtime(
     return ws_client, event_handler
 
 
-def configure_kis_runtime_adapters(*, display_module: Any, trading_config: Any) -> None:
+def configure_kis_runtime_adapters(
+    *,
+    display_module: Any,
+    trading_config: Any,
+    order_lifecycle_service: Any = None,
+) -> None:
     """Register KIS state publishers, WebSocket subscriptions, vendor hooks, and worker."""
+    from infrastructure import order_admin
     from infrastructure.credentials import get_secrets_from_password
     from infrastructure.kis import configure_kis_vendor_hooks
-    from infrastructure.kis.event_handler import on_result
+    from infrastructure.kis import event_handler as kis_event_handler
     from infrastructure.kis.rest_client import configure_state_publisher
     from infrastructure.kis.vendor_callbacks import configure_runtime_collaborators
     from infrastructure.kis.worker import (
@@ -412,7 +489,19 @@ def configure_kis_runtime_adapters(*, display_module: Any, trading_config: Any) 
     )
     configure_ws_alert_publisher(display_module.add_alert)
     configure_ws_state_publisher(publish_websocket_state)
-    configure_event_handler(on_result)
+    configure_event_handler(kis_event_handler.on_result)
+
+    if order_lifecycle_service is not None:
+        configure_recorder = getattr(
+            kis_event_handler, "configure_order_event_recorder", None
+        )
+        if callable(configure_recorder):
+            configure_recorder(order_lifecycle_service.record_broker_event)
+        configure_modified = getattr(
+            order_admin, "configure_order_modified_callback", None
+        )
+        if callable(configure_modified):
+            configure_modified(order_lifecycle_service.link_replaced_order)
 
     configure_state_publisher(publish_kis_auth_state)
     configure_runtime_collaborators(
@@ -454,6 +543,7 @@ def build_scheduler_runner(
     config_root: str,
     portfolio_reader: Any,
     strategy_runtime: Any,
+    reconcile_orders: Callable[[], Any] | None = None,
 ) -> Any:
     """Compose SchedulerRunner with explicit strategy and portfolio runners."""
     from infrastructure import market_signals
@@ -475,6 +565,7 @@ def build_scheduler_runner(
             get_rebalancing_window=market_signals.get_us_rebalancing_window,
         ),
         portfolio_runner=build_portfolio_runner(config_root=config_root),
+        reconcile_orders=reconcile_orders,
     )
 
 

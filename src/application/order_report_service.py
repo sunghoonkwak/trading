@@ -73,6 +73,7 @@ class OrderReportService:
             "ambiguous": ambiguous,
             "reconciled": reconciled,
             "correlation_id": order.correlation_id,
+            "broker_order_id": order.broker_order_id,
         }
 
     def execute_many(
@@ -81,19 +82,26 @@ class OrderReportService:
         *,
         sell_first: bool = False,
         sell_wait_seconds: int = 0,
+        on_order_result: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[dict[str, Any]]:
         """Execute domain orders in the established funding-safe order."""
+        def _run_one(order: StrategyOrder) -> dict[str, Any]:
+            result = self.execute(order)
+            if on_order_result is not None:
+                on_order_result(result)
+            return result
+
         if not sell_first:
-            return [self.execute(order) for order in orders]
+            return [_run_one(order) for order in orders]
 
         sells = [order for order in orders if order.side == OrderSide.SELL]
         buys = [order for order in orders if order.side == OrderSide.BUY]
-        results = [self.execute(order) for order in sells]
+        results = [_run_one(order) for order in sells]
         if sells and buys and sell_wait_seconds > 0:
             if self._sleep is None:
                 raise RuntimeError("A sleep port is required for sell-first execution.")
             self._sleep(sell_wait_seconds)
-        results.extend(self.execute(order) for order in buys)
+        results.extend(_run_one(order) for order in buys)
         return results
 
     def retry_failed(

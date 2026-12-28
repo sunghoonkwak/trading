@@ -1500,3 +1500,179 @@ def test_merge_holdings_rejects_krw_assets_without_exchange_rate():
 
     with pytest.raises(ValueError, match="positive exchange rate"):
         PortfolioProcessor.merge_holdings(raw_data)
+
+
+def test_place_overseas_order_captures_odno_onto_strategy_order(monkeypatch):
+    order = StrategyOrder(symbol="SOXL", side=OrderSide.BUY, quantity=2, price=25.0)
+    monkeypatch.setenv("KIS_ENABLE_REST_API", "true")
+    monkeypatch.setattr(kis_broker, "ka", SimpleNamespace(getTREnv=lambda: _FakeTREnv()))
+    monkeypatch.setattr(
+        kis_broker.trading_config,
+        "get_stock_info",
+        lambda _ticker: {"market": "AMS"},
+    )
+    monkeypatch.setattr(
+        kis_broker,
+        "order_overseas_stock",
+        lambda **_kwargs: (pd.DataFrame([{"ODNO": "0030123456"}]), None),
+    )
+
+    success, message = kis_broker.place_overseas_order(order)
+
+    assert (success, message) == (True, "Success")
+    assert order.broker_order_id == "0030123456"
+
+
+def test_fetch_kis_order_lifecycle_events_maps_filled_canceled_and_expired_rows(
+    monkeypatch,
+):
+    monkeypatch.setenv("KIS_ENABLE_REST_API", "true")
+    monkeypatch.setattr(kis_broker, "ka", SimpleNamespace(getTREnv=lambda: _FakeTREnv()))
+    monkeypatch.setattr(
+        kis_broker,
+        "inquire_ccnl_overseas",
+        lambda **_kwargs: pd.DataFrame(
+            [
+                {
+                    "ord_dt": "20261227",
+                    "ord_tmd": "155900",
+                    "odno": "0030000001",
+                    "orgn_odno": "",
+                    "ft_ccld_qty": "5",
+                    "ft_ccld_unpr3": "25.40",
+                    "ft_ccld_amt3": "127.00",
+                    "nccs_qty": "0",
+                    "rvse_cncl_dvsn": "",
+                    "rvse_cncl_dvsn_name": "",
+                    "prcs_stat_name": "완료",
+                    "rjct_rson": "",
+                    "rjct_rson_name": "",
+                },
+                {
+                    "ord_dt": "20261227",
+                    "ord_tmd": "160000",
+                    "odno": "0030000002",
+                    "orgn_odno": "",
+                    "ft_ccld_qty": "0",
+                    "ft_ccld_unpr3": "0",
+                    "ft_ccld_amt3": "0",
+                    "nccs_qty": "0",
+                    "rvse_cncl_dvsn": "",
+                    "rvse_cncl_dvsn_name": "",
+                    "prcs_stat_name": "완료",
+                    "rjct_rson": "",
+                    "rjct_rson_name": "",
+                },
+                {
+                    "ord_dt": "20261228",
+                    "ord_tmd": "100000",
+                    "odno": "0099999999",
+                    "orgn_odno": "",
+                    "ft_ccld_qty": "1",
+                    "ft_ccld_unpr3": "50.00",
+                    "ft_ccld_amt3": "50.00",
+                    "nccs_qty": "0",
+                    "rvse_cncl_dvsn": "",
+                    "rvse_cncl_dvsn_name": "",
+                    "prcs_stat_name": "완료",
+                    "rjct_rson": "",
+                    "rjct_rson_name": "",
+                },
+            ]
+        ),
+    )
+
+    events = kis_broker.fetch_order_lifecycle_events(
+        [
+            {"date": "2026-12-27", "broker_order_id": "30000001"},
+            {"date": "2026-12-27", "broker_order_id": "0030000002"},
+        ]
+    )
+
+    assert len(events) == 2
+    assert events[0].order_id == "0030000001"
+    assert events[0].event_type == "FILL"
+    assert events[0].filled_qty == 5.0
+    assert events[0].filled_price == 25.4
+    assert events[1].order_id == "0030000002"
+    assert events[1].event_type == "EXPIRED"
+
+
+def test_kis_same_day_expiration_respects_loc_regular_and_after_market_close():
+    from datetime import datetime
+
+    from domain.strategy.constants import TZ_ET
+
+    base_row = {
+        "ft_ccld_qty": "0",
+        "nccs_qty": "0",
+        "rvse_cncl_dvsn": "",
+        "rvse_cncl_dvsn_name": "",
+        "prcs_stat_name": "완료",
+        "rjct_rson": "",
+        "rjct_rson_name": "",
+        "usa_amk_exts_rqst_yn": "",
+    }
+    at_17_et = datetime(2026, 12, 28, 17, 0, tzinfo=TZ_ET)
+    at_20_15_et = datetime(2026, 12, 28, 20, 15, tzinfo=TZ_ET)
+
+    # LOC expires after regular close (16:00 ET)
+    assert (
+        kis_broker._kis_event_type_from_ccnl_row(
+            base_row, order_date="20261228", now_et=at_17_et, order_type="LOC"
+        )
+        == "EXPIRED"
+    )
+    # Regular LIMIT (unknown/extended after-market) stays OPEN at 17:00 ET, expires after 20:00 ET
+    assert (
+        kis_broker._kis_event_type_from_ccnl_row(
+            base_row, order_date="20261228", now_et=at_17_et, order_type="LIMIT"
+        )
+        == "OPEN"
+    )
+    assert (
+        kis_broker._kis_event_type_from_ccnl_row(
+            base_row, order_date="20261228", now_et=at_20_15_et, order_type="LIMIT"
+        )
+        == "EXPIRED"
+    )
+    # Regular LIMIT explicitly marked without after-market extension expires after 16:00 ET
+    assert (
+        kis_broker._kis_event_type_from_ccnl_row(
+            {**base_row, "usa_amk_exts_rqst_yn": "N"},
+            order_date="20261228",
+            now_et=at_17_et,
+            order_type="LIMIT",
+        )
+        == "EXPIRED"
+    )
+
+
+def test_order_admin_notifies_order_modified_callback_on_toss_modify(monkeypatch):
+    from infrastructure import order_admin
+
+    linked = []
+    order_admin.configure_order_modified_callback(
+        lambda broker, old_id, new_id: linked.append((broker, old_id, new_id))
+    )
+    monkeypatch.setattr(
+        order_admin,
+        "_get_toss_modify_helpers",
+        lambda: (
+            lambda: "token",
+            lambda _tok: 7,
+            lambda **_kw: {"orderId": "toss-new-2"},
+        ),
+    )
+    try:
+        res, err = order_admin.execute_manage_action(
+            "TOSS",
+            "1",
+            {"orderId": "toss-old-1", "symbol": "SOXL", "currency": "USD"},
+            new_price="26.00",
+        )
+        assert err is None
+        assert res is not None
+        assert linked == [("toss", "toss-old-1", "toss-new-2")]
+    finally:
+        order_admin.configure_order_modified_callback(None)

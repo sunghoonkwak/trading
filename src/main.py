@@ -41,6 +41,7 @@ class TradingSystem:
         self._web_server_started = False
         self._scheduler_runner = None
         self._strategy_runtime = None
+        self._order_lifecycle_service = None
         self._toss_ws_client = None
         self._toss_event_handler = None
         self._toss_quote_tracker = None
@@ -79,6 +80,24 @@ class TradingSystem:
     def _configure_gsheet_source(self):
         """Compose the private Google Sheets credential path."""
         runtime_wiring.configure_gsheet_source(CONFIG_ROOT)
+
+    def _get_order_lifecycle_service(self):
+        if self._order_lifecycle_service is None:
+            self._order_lifecycle_service = (
+                runtime_wiring.build_order_lifecycle_service()
+            )
+        return self._order_lifecycle_service
+
+    def _reconcile_strategy_orders(self):
+        try:
+            reconcile = runtime_wiring.build_order_reconciler(
+                self._get_order_lifecycle_service()
+            )
+            updated = reconcile()
+            if any(updated.values()):
+                logging.info("[Runtime] Reconciled strategy order statuses: %s", updated)
+        except Exception as exc:
+            logging.warning("[Runtime] Strategy order reconciliation failed: %s", exc)
 
     def _configure_strategy_execution_service(self):
         """Compose strategy execution collaborators from runtime adapters."""
@@ -154,6 +173,7 @@ class TradingSystem:
             runtime_wiring.configure_kis_runtime_adapters(
                 display_module=display,
                 trading_config=trading_config,
+                order_lifecycle_service=self._get_order_lifecycle_service(),
             )
             from infrastructure.kis.worker import (
                 initialize_websocket_and_pipe,
@@ -247,6 +267,7 @@ class TradingSystem:
                     display_module=display,
                     trading_config=trading_config,
                     quote_tracker=quote_tracker,
+                    order_lifecycle_service=self._get_order_lifecycle_service(),
                 )
                 event_handler.start()
                 if not ws_client.start():
@@ -276,6 +297,9 @@ class TradingSystem:
                 config_root=CONFIG_ROOT,
                 portfolio_reader=self._build_portfolio_service(),
                 strategy_runtime=self._strategy_runtime,
+                reconcile_orders=runtime_wiring.build_order_reconciler(
+                    self._get_order_lifecycle_service()
+                ),
             )
             self._scheduler_runner.start()
             print("[Startup] ✓ Scheduler started")
@@ -410,6 +434,7 @@ class TradingSystem:
                     message="Open-order synchronization failed. Trading runtime remains OFF.",
                 )
             print("[Startup] ✓ Orders synced")
+            self._reconcile_strategy_orders()
             time.sleep(0.5)
             if not self.start_scheduler():
                 logging.critical("[Runtime] Scheduler startup failed")

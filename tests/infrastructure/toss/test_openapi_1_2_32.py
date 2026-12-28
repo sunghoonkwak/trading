@@ -334,3 +334,56 @@ def test_toss_broker_optional_buy_warning_guard(monkeypatch):
     assert ok is False
     assert "warnings down" in msg
     assert len(submitted) == 3
+
+
+def test_toss_broker_captures_order_id_and_reconciles_order_details(monkeypatch):
+    from domain.strategy.base import OrderSide, StrategyOrder
+    from infrastructure.toss import broker as toss_broker
+
+    monkeypatch.delenv("TOSS_ENABLE_BUY_WARNING_GUARD", raising=False)
+    monkeypatch.setattr(toss_broker, "load_access_token", lambda: "token")
+    monkeypatch.setattr(toss_broker, "get_default_account_seq", lambda _tok: 7)
+    monkeypatch.setattr(
+        toss_broker,
+        "create_order",
+        lambda **_kw: {"orderId": "toss-opaque-123", "clientOrderId": "corr-1"},
+    )
+
+    order = StrategyOrder(
+        symbol="SOXL",
+        side=OrderSide.BUY,
+        quantity=2,
+        price=25.0,
+        correlation_id="corr-1",
+    )
+    assert toss_broker.place_order(order) == (True, "Success")
+    assert order.broker_order_id == "toss-opaque-123"
+
+    monkeypatch.setattr(
+        toss_broker,
+        "get_order",
+        lambda **_kw: {
+            "orderId": "toss-opaque-123",
+            "status": "FILLED",
+            "orderedAt": "2026-12-28T23:30:00+09:00",
+            "canceledAt": None,
+            "execution": {
+                "filledQuantity": "2",
+                "averageFilledPrice": "24.85",
+                "filledAmount": "49.7",
+                "commission": "0.05",
+                "tax": "0",
+                "filledAt": "2026-12-29T06:00:01+09:00",
+            },
+        },
+    )
+    events = toss_broker.fetch_order_lifecycle_events(
+        [{"broker_order_id": "toss-opaque-123"}]
+    )
+    assert len(events) == 1
+    assert events[0].event_type == "FILL"
+    assert events[0].filled_qty == 2.0
+    assert events[0].filled_price == 24.85
+    assert events[0].filled_amount == 49.7
+    assert events[0].commission == 0.05
+    assert events[0].filled_at == "2026-12-29T06:00:01+09:00"

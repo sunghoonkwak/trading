@@ -18,5 +18,8 @@ backpressure disconnection).
   (injected via composition root), immediate dashboard removal on terminal
   events (`FILL`, `CANCELED`, `REJECTED`, `REPLACED`), and coalesced async
   `sync_open_orders()` refreshes.
+- When an `order_event_recorder` is injected, record cumulative execution
+  updates into `strategy_history.json` and tag logs, alerts, and Telegram
+  notifications with `[<STRATEGY>]` or `[MANUAL]`.
 - Log intermediate `CANCELING` / `REPLACING` frames without sending redundant
   Telegram messages.

@@ -6,6 +6,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from application.order_submission_service import DurableOrderSubmissionService
 from application.strategy_history_repository import (
+    build_cash_funding_history_entry,
+)
+from application.strategy_history_repository import (
     save_cash_funding_result as persist_cash_funding_result,
 )
 from application.strategy_run_service import StrategyHistoryService
@@ -96,9 +99,23 @@ def execute_cash_funding(
             },
         )
 
+    def persist_order_result(result: Dict[str, Any]) -> None:
+        if not result.get("broker_order_id"):
+            return
+        updater = getattr(history_service, "update_order_submission", None)
+        if updater is None:
+            return
+        updater(
+            today_str,
+            "raoeo",
+            build_cash_funding_history_entry(result),
+            is_cash_funding=True,
+        )
+
     results = order_submission_service.submit(
         [order],
         persist_intent=persist_intent,
+        persist_order_result=persist_order_result,
     )
     result = results[0]
     success, message = result["success"], result["message"]

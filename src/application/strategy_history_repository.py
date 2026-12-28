@@ -29,6 +29,10 @@ def build_order_history_entry(
         entry["target_budget"] = order.target_budget
     if order.correlation_id:
         entry["correlation_id"] = order.correlation_id
+    if order.broker_order_id:
+        entry["broker_order_id"] = order.broker_order_id
+        if success:
+            entry["execution_status"] = "SUBMITTED"
     return entry
 
 
@@ -80,7 +84,7 @@ def build_merged_history_entries(
 
 def build_cash_funding_history_entry(result: Dict) -> Dict:
     order = result["order"]
-    return {
+    entry = {
         "ticker": order.symbol,
         "side": order.side.name,
         "qty": order.quantity,
@@ -92,6 +96,11 @@ def build_cash_funding_history_entry(result: Dict) -> Dict:
         "ambiguous": result.get("ambiguous", False),
         "correlation_id": order.correlation_id,
     }
+    if order.broker_order_id:
+        entry["broker_order_id"] = order.broker_order_id
+        if result["success"]:
+            entry["execution_status"] = "SUBMITTED"
+    return entry
 
 
 def save_strategy(

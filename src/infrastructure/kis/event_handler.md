@@ -8,6 +8,11 @@ received from the KIS WebSocket client.
 ### `configure_notification_sender(sender)`
 Registers the Telegram notification callback injected by the composition root.
 
+### `configure_order_event_recorder(recorder)`
+Registers the `OrderLifecycleService.record_broker_event` callback so incoming
+KIS order notices update `strategy_history.json` and tag logs, alerts, and
+Telegram notifications with `[KIS][<STRATEGY>]` or `[KIS][MANUAL]`.
+
 ### `on_result(ws, tr_id, df, dm)`
 Callback invoked whenever the KIS WebSocket receives a frame.
 

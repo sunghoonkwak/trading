@@ -12,6 +12,7 @@ from domain.order_formatting import (
     format_order_quantity,
     format_toss_side_label,
     mask_order_id,
+    normalize_broker_order_id,
     resolve_toss_order_label,
 )
 
@@ -46,3 +47,12 @@ def test_toss_order_labels_and_iso_time():
     assert format_toss_side_label("SELL", "MARKET", "DAY", include_market=False) == "Sell"
     assert format_toss_side_label("SELL", "MARKET", "DAY", include_market=True) == "Market Sell"
     assert format_iso_order_time("2026-07-01T19:51:05.425+09:00") == "19:51:05"
+
+
+def test_normalize_broker_order_id():
+    assert normalize_broker_order_id("kis", "0030123456") == "30123456"
+    assert normalize_broker_order_id("kis", "0000000000") == "0"
+    assert normalize_broker_order_id("kis", "30123456") == "30123456"
+    assert normalize_broker_order_id("toss", "00abc-Token") == "00abc-Token"
+    assert normalize_broker_order_id("toss", None) == ""
+    assert normalize_broker_order_id("kis", float("nan")) == ""

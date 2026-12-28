@@ -133,6 +133,20 @@ def submit_strategy_orders(
             succeeded_orders=preserved_orders,
         )
 
+    def persist_order_result(result: Dict[str, Any]) -> None:
+        if not result.get("broker_order_id"):
+            return
+        updater = getattr(history_service, "update_order_submission", None)
+        if updater is None:
+            return
+        entry = build_order_history_entry(
+            result["order"],
+            result["success"],
+            result["message"],
+            ambiguous=result.get("ambiguous", False),
+        )
+        updater(today_str, strategy_key, entry)
+
     def persist_outcome(results: List[Dict[str, Any]]) -> None:
         apply_execution_results(report, orders, results)
         save_data = build_strategy_history_data(
@@ -153,6 +167,7 @@ def submit_strategy_orders(
         orders,
         persist_intent=persist_intent,
         persist_outcome=persist_outcome,
+        persist_order_result=persist_order_result,
         sell_first=sell_first,
         sell_wait_seconds=sell_wait_seconds,
     )

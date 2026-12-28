@@ -978,3 +978,51 @@ def test_event_handler_routes_trades_to_separate_coalescing_worker():
     finally:
         block_trade.set()
         handler.stop(timeout=2.0)
+
+
+def test_toss_event_handler_tags_strategy_vs_manual_and_forwards_execution_metrics():
+    from application.order_lifecycle_service import OrderAttribution
+
+    recorded = []
+    notifications = []
+    alerts = []
+
+    def fake_recorder(event):
+        recorded.append(event)
+        if event.order_id == "toss-strat-1":
+            return OrderAttribution(
+                broker="toss",
+                date="2026-12-28",
+                strategy_key="raoeo",
+                label="RAOEO",
+                reason="RAOEO Buy",
+                correlation_id="corr-1",
+                execution_status="FILLED",
+            )
+        return None
+
+    handler = TossEventHandler(
+        notification_sender=notifications.append,
+        alert_publisher=lambda msg, level="INFO": alerts.append((msg, level)),
+        order_remover=lambda _order_id: None,
+        open_order_sync=lambda: None,
+        stock_info_lookup=lambda _sym: {},
+        order_event_recorder=fake_recorder,
+    )
+    handler._sync_coordinator.schedule = lambda: None  # type: ignore[method-assign]
+
+    assert handler.process_frame(_sample_order_frame(order_id="toss-strat-1")) is True
+    assert handler.process_frame(_sample_order_frame(order_id="toss-manual-2")) is True
+
+    assert len(recorded) == 2
+    assert recorded[0].broker == "toss"
+    assert recorded[0].is_cumulative is True
+    assert recorded[0].filled_qty == 10.0
+    assert recorded[0].filled_price == 25.35
+    assert recorded[0].filled_amount == 253.5
+    assert recorded[0].commission == 0.25
+    assert recorded[0].tax == 0.0
+    assert "✅ <b>[TOSS][RAOEO] EXE</b> LOC Buy SOXL" in notifications[0]
+    assert "✅ <b>[TOSS][MANUAL] EXE</b> LOC Buy SOXL" in notifications[1]
+    assert alerts[0][0].startswith("[TOSS][RAOEO][EXE]")
+    assert alerts[1][0].startswith("[TOSS][MANUAL][EXE]")

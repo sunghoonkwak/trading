@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
+from application.order_lifecycle_service import BrokerOrderEvent, OrderAttribution
 from domain.order_formatting import (
     format_iso_order_time,
     format_order_quantity,
@@ -45,6 +46,15 @@ _EVENT_TAG_AND_EMOJI: dict[str, tuple[str, str]] = {
     "REJECTED": ("REJ", "🚫"),
     "CANCEL_REJECTED": ("CAN_REJ", "🚫"),
     "REPLACE_REJECTED": ("COR_REJ", "🚫"),
+}
+
+_TOSS_WS_EVENT_TO_LIFECYCLE: dict[str, str] = {
+    "PENDING": "OPEN",
+    "PARTIAL_FILL": "PARTIAL_FILL",
+    "FILL": "FILL",
+    "CANCELED": "CANCELED",
+    "REJECTED": "REJECTED",
+    "REPLACED": "REPLACED",
 }
 
 _notification_sender: Optional[Callable[[str], None]] = None
@@ -75,6 +85,9 @@ class ParsedTossOrderEvent:
     canceled_at: Optional[str]
     filled_quantity: str
     average_filled_price: Optional[str]
+    filled_amount: Optional[str] = None
+    commission: Optional[str] = None
+    tax: Optional[str] = None
 
     @property
     def dedup_key(self) -> tuple[str, ...]:
@@ -198,6 +211,9 @@ def parse_order_event(frame: Mapping[str, Any]) -> Optional[ParsedTossOrderEvent
         canceled_at=_opt_str(order.get("canceledAt")),
         filled_quantity=_format_decimal_qty(exec_map.get("filledQuantity")),
         average_filled_price=_opt_str(exec_map.get("averageFilledPrice")),
+        filled_amount=_opt_str(exec_map.get("filledAmount")),
+        commission=_opt_str(exec_map.get("commission")),
+        tax=_opt_str(exec_map.get("tax")),
     )
 
 
@@ -255,6 +271,9 @@ class TossEventHandler:
         open_order_sync: Callable[[], Any] = sync_open_orders,
         stock_info_lookup: Callable[[str], Mapping[str, Any]] = trading_config.get_stock_info,
         trade_handler: Optional[Callable[[Mapping[str, Any]], Any]] = None,
+        order_event_recorder: Optional[
+            Callable[[BrokerOrderEvent], Optional[OrderAttribution]]
+        ] = None,
         queue_size: int = _EVENT_QUEUE_SIZE,
     ) -> None:
         self._notification_sender = notification_sender
@@ -262,6 +281,7 @@ class TossEventHandler:
         self._order_remover = order_remover
         self._stock_info_lookup = stock_info_lookup
         self._trade_handler = trade_handler
+        self._order_event_recorder = order_event_recorder
         self._sync_coordinator = _OpenOrderSyncCoordinator(open_order_sync)
 
         self._recent_order_events: OrderedDict[tuple[str, ...], None] = OrderedDict()
@@ -424,6 +444,51 @@ class TossEventHandler:
         self._handle_order_event(parsed)
         return True
 
+    def _record_order_event(
+        self,
+        event: ParsedTossOrderEvent,
+    ) -> tuple[bool, Optional[OrderAttribution]]:
+        if self._order_event_recorder is None:
+            return False, None
+        lifecycle_type = _TOSS_WS_EVENT_TO_LIFECYCLE.get(event.event)
+        if not lifecycle_type:
+            return True, None
+
+        def _parse_num(raw: Optional[str]) -> Optional[float]:
+            if raw is None:
+                return None
+            text = str(raw).replace(",", "").strip()
+            if not text:
+                return None
+            try:
+                parsed = float(text)
+            except ValueError:
+                return None
+            return None if parsed != parsed else parsed
+
+        broker_event = BrokerOrderEvent(
+            broker="toss",
+            order_id=event.order_id,
+            event_type=lifecycle_type,
+            filled_qty=_parse_num(event.filled_quantity),
+            filled_price=_parse_num(event.average_filled_price),
+            is_cumulative=True,
+            filled_amount=_parse_num(event.filled_amount),
+            commission=_parse_num(event.commission),
+            tax=_parse_num(event.tax),
+            event_time=event.canceled_at or event.ordered_at or None,
+            canceled_at=event.canceled_at,
+        )
+        try:
+            return True, self._order_event_recorder(broker_event)
+        except Exception as exc:
+            logging.warning(
+                "[TossWS] Failed to record order lifecycle event for %s: %s",
+                _mask_order_id(event.order_id),
+                exc,
+            )
+            return True, None
+
     def _handle_order_event(self, event: ParsedTossOrderEvent) -> None:
         time_str = _format_event_time(event.ordered_at, event.canceled_at)
         side_label = _format_side_label(event.side, event.order_type, event.time_in_force)
@@ -457,11 +522,19 @@ class TossEventHandler:
             f"{stock_name} ({event.symbol})" if is_kr and stock_name else event.symbol
         )
 
+        recorder_enabled, attribution = self._record_order_event(event)
+        origin_badge = (
+            f"[{attribution.label}]"
+            if attribution is not None
+            else ("[MANUAL]" if recorder_enabled else "")
+        )
+
         logging.info(
-            "[TossWS] %s|%s|%s|%s|Qty:%s|Prc:%s|No:%s",
+            "[TossWS] %s|%s|%s|%s%s|Qty:%s|Prc:%s|No:%s",
             time_str,
             side_label,
             event.event,
+            f"{origin_badge}|" if origin_badge else "",
             event.symbol,
             qty_text,
             price_text,
@@ -475,7 +548,7 @@ class TossEventHandler:
         alert_level = "ERROR" if "REJ" in tag else "INFO"
 
         self._alert_publisher(
-            f"[TOSS][{tag}] {side_label} {event.symbol} {qty_text} @ {price_text}",
+            f"[TOSS]{origin_badge}[{tag}] {side_label} {event.symbol} {qty_text} @ {price_text}",
             level=alert_level,
         )
 
@@ -484,8 +557,9 @@ class TossEventHandler:
         safe_target = html.escape(display_target)
         safe_qty = html.escape(qty_text)
         safe_price = html.escape(price_text)
+        safe_origin = html.escape(origin_badge)
         self._send_notification(
-            f"{emoji} <b>[TOSS] {safe_tag}</b> {safe_side} {safe_target}\n"
+            f"{emoji} <b>[TOSS]{safe_origin} {safe_tag}</b> {safe_side} {safe_target}\n"
             f"Qty: {safe_qty} @ {safe_price}"
         )
 
