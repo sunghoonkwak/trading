@@ -42,6 +42,7 @@ class TradingSystem:
         self._scheduler_runner = None
         self._strategy_runtime = None
         self._order_lifecycle_service = None
+        self._order_admin = None
         self._toss_ws_client = None
         self._toss_event_handler = None
         self._toss_quote_tracker = None
@@ -70,13 +71,6 @@ class TradingSystem:
             trading_config=trading_config,
         )
 
-    def _configure_kis_portfolio_source(self):
-        """Compose KIS portfolio source runtime collaborators."""
-        runtime_wiring.configure_kis_portfolio_source(
-            display_module=display,
-            trading_config=trading_config,
-        )
-
     def _configure_gsheet_source(self):
         """Compose the private Google Sheets credential path."""
         runtime_wiring.configure_gsheet_source(CONFIG_ROOT)
@@ -87,6 +81,13 @@ class TradingSystem:
                 runtime_wiring.build_order_lifecycle_service()
             )
         return self._order_lifecycle_service
+
+    def _get_order_admin(self):
+        if self._order_admin is None:
+            self._order_admin = runtime_wiring.build_order_admin_coordinator(
+                self._get_order_lifecycle_service()
+            )
+        return self._order_admin
 
     def _reconcile_strategy_orders(self):
         try:
@@ -116,7 +117,6 @@ class TradingSystem:
 
         self._configure_strategy_execution_service()
         assert self._strategy_runtime is not None
-        self._configure_kis_portfolio_source()
         update_telegram_state(thread_status=ThreadStatus.STARTING)
         telegram_kwargs = runtime_wiring.build_telegram_init_kwargs(
             config_root=CONFIG_ROOT,
@@ -129,6 +129,7 @@ class TradingSystem:
             ),
             credentials_loader=self.load_telegram_credentials,
             display_module=display,
+            order_admin_coordinator=self._get_order_admin(),
         )
         if initialize_telegram(**telegram_kwargs):
             runtime_wiring.wire_telegram_notification_adapters(display_module=display)
@@ -175,6 +176,7 @@ class TradingSystem:
                 display_module=display,
                 trading_config=trading_config,
                 order_lifecycle_service=self._get_order_lifecycle_service(),
+                order_admin_coordinator=self._get_order_admin(),
             )
             from infrastructure.kis.worker import (
                 initialize_websocket_and_pipe,
@@ -272,6 +274,7 @@ class TradingSystem:
                     trading_config=trading_config,
                     quote_tracker=quote_tracker,
                     order_lifecycle_service=self._get_order_lifecycle_service(),
+                    order_admin_coordinator=self._get_order_admin(),
                 )
                 event_handler.start()
                 if not ws_client.start():
@@ -330,6 +333,7 @@ class TradingSystem:
                 event_pipe_module=event_pipe,
                 run_manual_order_report=self._run_manual_order_report,
                 get_quotes_state=self._get_quotes_state,
+                order_admin_coordinator=self._get_order_admin(),
             )
             threading.Thread(
                 target=start_web_server,

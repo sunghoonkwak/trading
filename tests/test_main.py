@@ -619,9 +619,13 @@ def _load_main(monkeypatch):
     fake_kis = types.ModuleType("kis")
     fake_event_pipe = types.ModuleType("infrastructure.event_pipe")
     fake_event_pipe.create_pipe_server = lambda: False
+    fake_event_pipe.print_viewer = lambda *args, **kwargs: None
     fake_display = types.ModuleType("infrastructure.display")
     fake_display.log_file_path = None
     fake_display.add_alert = lambda *args, **kwargs: None
+    fake_display.update_order_state = lambda *args, **kwargs: None
+    fake_display.remove_order_state = lambda *args, **kwargs: None
+    fake_display.clear_order_states = lambda *args, **kwargs: None
 
     monkeypatch.setitem(sys.modules, "kis", fake_kis)
     monkeypatch.setitem(sys.modules, "infrastructure.event_pipe", fake_event_pipe)
@@ -1113,6 +1117,8 @@ def test_initialize_toss_starts_websocket_and_runtime_off_stops_it(monkeypatch):
     fake_toss_auth.configure_auth_configuration = lambda **_kwargs: None
     fake_toss_auth.ensure_daily_token = lambda: "/tmp/TOSS_token.json"
     fake_toss_auth.refresh_access_token = lambda _old=None: "refreshed"
+    fake_toss_ws = types.ModuleType("infrastructure.toss.ws")
+    fake_toss_ws.TossQuoteTracker = lambda **_kwargs: SimpleNamespace()
     fake_toss_client = types.ModuleType("infrastructure.toss.client")
     fake_toss_client.configure_failure_notifier = lambda _fn: None
     fake_toss_client.configure_token_refresher = lambda _fn: None
@@ -1123,6 +1129,7 @@ def test_initialize_toss_starts_websocket_and_runtime_off_stops_it(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "infrastructure.credentials", fake_creds)
     monkeypatch.setitem(sys.modules, "infrastructure.toss.auth", fake_toss_auth)
+    monkeypatch.setitem(sys.modules, "infrastructure.toss.ws", fake_toss_ws)
     monkeypatch.setitem(sys.modules, "infrastructure.toss.client", fake_toss_client)
     monkeypatch.setitem(sys.modules, "interfaces.telegram.utils", fake_telegram_utils)
     monkeypatch.setitem(sys.modules, "infrastructure.kis.worker", fake_kis_worker)
@@ -1168,6 +1175,9 @@ def test_initialize_toss_skips_websocket_when_disabled(monkeypatch):
     fake_toss_auth.configure_auth_configuration = lambda **_kwargs: None
     fake_toss_auth.ensure_daily_token = lambda: "/tmp/TOSS_token.json"
     fake_toss_auth.refresh_access_token = lambda _old=None: "refreshed"
+    fake_toss_auth.load_access_token = lambda: "token"
+    fake_toss_auth.load_latest_token = lambda: None
+    fake_toss_auth.token_expires_at = lambda _tok: None
     fake_toss_client = types.ModuleType("infrastructure.toss.client")
     fake_toss_client.configure_failure_notifier = lambda _fn: None
     fake_toss_client.configure_token_refresher = lambda _fn: None

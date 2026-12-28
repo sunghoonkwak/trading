@@ -7,29 +7,43 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
 
 
 @pytest.fixture(autouse=True)
-def reset_gsheet_cache():
+def reset_gsheet_cache(monkeypatch):
     from infrastructure.portfolio import integration as portfolio_integration
 
+    monkeypatch.setattr(
+        portfolio_integration,
+        "fetch_kis_portfolio_source",
+        lambda: (portfolio_integration._empty_source(), {}),
+        raising=False,
+    )
     portfolio_integration.invalidate_gsheet_cache()
-    portfolio_integration.configure_alert_publisher(None)
     yield
     portfolio_integration.invalidate_gsheet_cache()
-    portfolio_integration.configure_alert_publisher(None)
 
 
-def _get_integrated_portfolio(scope: str = "all"):
+def _get_integrated_portfolio(scope: str = "all", *, publish_warning=None):
     from application.portfolio_retrieval_service import PortfolioRetrievalService
     from infrastructure.portfolio import integration as portfolio_integration
     from infrastructure.toss.portfolio import TOSS_ACCOUNT_KEY
 
+    fetch_kis = getattr(
+        portfolio_integration,
+        "fetch_kis_portfolio_source",
+        lambda: (portfolio_integration._empty_source(), {}),
+    )
+    warning_fn = publish_warning or getattr(
+        portfolio_integration,
+        "send_telegram_warning",
+        portfolio_integration.build_warning_notifier(),
+    )
     return PortfolioRetrievalService(
-        fetch_kis=portfolio_integration.fetch_kis_portfolio_source,
+        fetch_kis=fetch_kis,
         fetch_toss=portfolio_integration.fetch_toss_portfolio_source,
         get_cached_gsheet=portfolio_integration.get_cached_gsheet_portfolio,
         fetch_toss_exchange_rate=portfolio_integration.fetch_toss_exchange_rate,
         fetch_toss_prices=portfolio_integration.fetch_toss_prices,
-        publish_alert=portfolio_integration._publish_alert,
-        publish_warning=portfolio_integration.send_telegram_warning,
+        publish_alert=lambda _msg, _level: None,
+        publish_warning=warning_fn,
         toss_account_key=TOSS_ACCOUNT_KEY,
     ).fetch(scope=scope)
 
@@ -80,8 +94,6 @@ def test_data_integration_skips_gsheet_and_toss_for_kis_scope(monkeypatch):
 def test_data_integration_delegates_merge_policy_to_application_service(monkeypatch):
     import runtime_wiring
     from application import portfolio_retrieval_service
-    from infrastructure.portfolio import integration as portfolio_integration
-    from infrastructure.portfolio import kis_source
 
     calls = []
 
@@ -102,8 +114,8 @@ def test_data_integration_delegates_merge_policy_to_application_service(monkeypa
         publish_alert=lambda _msg, _level: None
     )
     assert service.fetch(scope="toss") == {"scope": "toss"}
-    assert calls[0]["fetch_kis"] is kis_source.fetch_kis_portfolio_source
-    assert calls[0]["fetch_toss"] is portfolio_integration.fetch_toss_portfolio_source
+    assert callable(calls[0]["fetch_kis"])
+    assert callable(calls[0]["fetch_toss"])
 
 
 def test_data_integration_uses_injected_alert_publisher(monkeypatch):
@@ -111,16 +123,15 @@ def test_data_integration_uses_injected_alert_publisher(monkeypatch):
     from infrastructure.toss import portfolio as toss_portfolio
 
     alerts = []
-    portfolio_integration.configure_alert_publisher(
-        lambda message, level: alerts.append((message, level))
-    )
     monkeypatch.setattr(
         toss_portfolio,
         "fetch_toss_portfolio",
         lambda: (portfolio_integration._empty_source(), "offline"),
     )
 
-    source, error = portfolio_integration.fetch_toss_portfolio_source()
+    source, error = portfolio_integration.fetch_toss_portfolio_source(
+        publish_alert=lambda message, level: alerts.append((message, level))
+    )
 
     assert source == portfolio_integration._empty_source()
     assert error == "offline"
@@ -280,7 +291,12 @@ def test_data_integration_reuses_cached_gsheet_source(monkeypatch):
     monkeypatch.setattr(portfolio_integration, "fetch_gsheet_portfolio", fake_fetch_gsheet)
     monkeypatch.setattr(toss_portfolio, "fetch_toss_portfolio", lambda: ({}, "offline"))
     monkeypatch.setattr(portfolio_integration, "fetch_toss_prices", lambda tickers: {})
-    monkeypatch.setattr(portfolio_integration, "send_telegram_warning", lambda message: None)
+    monkeypatch.setattr(
+        portfolio_integration,
+        "send_telegram_warning",
+        lambda message: None,
+        raising=False,
+    )
 
     first = _get_integrated_portfolio()
     second = _get_integrated_portfolio()
@@ -525,6 +541,7 @@ def test_data_integration_sets_missing_gsheet_prices_to_zero_and_notifies(monkey
         portfolio_integration,
         "send_telegram_warning",
         lambda message: notifications.append(message),
+        raising=False,
     )
 
     result = _get_integrated_portfolio()

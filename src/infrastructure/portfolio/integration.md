@@ -8,8 +8,8 @@ application-service assembly and retains forwarding functions for Google Sheets
 cache refresh and test seams.
 
 The adapter preserves partial-error metadata and notification behavior. Local
-alert publication and optional Telegram warnings are injected from `main.py`,
-so this adapter does not import the legacy display or interface packages.
+alert publication (`publish_alert`) and warning delivery (`build_warning_notifier`)
+are passed explicitly at composition time without module-global state.
 
 KIS reads cross the local `kis_source.py` adapter boundary. This keeps source
 selection out of the merge implementation while preserving the established KIS

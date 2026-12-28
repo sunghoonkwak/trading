@@ -37,7 +37,7 @@ def _sync_order(monkeypatch, order_row):
         lambda _ticker: {"name": "DIREXION SEMICONDUCTOR"},
     )
     monkeypatch.setattr(
-        order_admin,
+        order_admin._DEFAULT_COORDINATOR,
         "fetch_open_orders",
         lambda: (pd.DataFrame([order_row]), 0, 0, 1),
     )
@@ -988,32 +988,31 @@ class _FakeTREnv:
     my_prod = "01"
 
 
-@pytest.fixture(autouse=True)
-def configure_kis_portfolio_feature_flags():
+def _make_kis_portfolio_adapter():
     from application.ports import OperationResult
-    from infrastructure.portfolio.kis_source import (
-        configure_feature_flags,
-        configure_serialized_operations,
-    )
     from infrastructure.runtime_settings import (
         is_kis_domestic_enabled,
         is_kis_rest_api_enabled,
     )
 
-    configure_feature_flags(
+    return KisPortfolioSourceAdapter(
         rest_api_enabled=is_kis_rest_api_enabled,
         domestic_enabled=is_kis_domestic_enabled,
-    )
-    configure_serialized_operations(
-        type(
+        serialized_operations=type(
             "ImmediateOperations",
             (),
-            {"execute": lambda _self, operation, **_kwargs: OperationResult(value=operation())},
-        )()
+            {
+                "execute": lambda _self, operation, **_kwargs: OperationResult(
+                    value=operation()
+                )
+            },
+        )(),
     )
+
+
+@pytest.fixture(autouse=True)
+def configure_kis_portfolio_feature_flags():
     yield
-    configure_feature_flags(rest_api_enabled=None, domestic_enabled=None)
-    configure_serialized_operations(None)
 
 
 def test_portfolio_fetch_uses_real_env_even_when_paper_flag_is_true(monkeypatch):
@@ -1038,7 +1037,7 @@ def test_portfolio_fetch_uses_real_env_even_when_paper_flag_is_true(monkeypatch)
         fake_inquire_present_balance,
     )
 
-    KisPortfolioSourceAdapter._fetch_kis_account_data()
+    _make_kis_portfolio_adapter().fetch_account_data()
 
     assert calls == {
         "overseas_env": "real",
@@ -1060,7 +1059,7 @@ def test_portfolio_fetch_is_blocked_when_kis_rest_api_disabled(monkeypatch):
         ),
     )
 
-    result = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    result = _make_kis_portfolio_adapter().fetch_account_data()
 
     assert result["error"] == "KIS REST API is disabled"
     assert result["exchange_rate"] == 0.0
@@ -1308,7 +1307,7 @@ def test_fetch_portfolio_reads_exchange_rate_from_overseas_holdings(monkeypatch)
         ),
     )
 
-    result = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    result = _make_kis_portfolio_adapter().fetch_account_data()
 
     assert result["exchange_rate"] == 1375.50
 
@@ -1340,7 +1339,7 @@ def test_fetch_portfolio_reads_exchange_rate_from_psamount_when_holdings_empty(m
         raising=False,
     )
 
-    result = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    result = _make_kis_portfolio_adapter().fetch_account_data()
 
     assert result["exchange_rate"] == 1512.80
 
@@ -1370,7 +1369,7 @@ def test_fetch_portfolio_skips_domestic_balance_by_default(monkeypatch):
         raising=False,
     )
 
-    result = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    result = _make_kis_portfolio_adapter().fetch_account_data()
 
     assert result["domestic_stocks"] == []
     assert result["domestic_asset"] == {}
@@ -1411,7 +1410,7 @@ def test_kis_portfolio_uses_orderable_usd_as_cash(monkeypatch):
         raising=False,
     )
 
-    raw = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    raw = _make_kis_portfolio_adapter().fetch_account_data()
     portfolio = KisPortfolioSourceAdapter._convert_kis_to_standard(raw)
 
     usd_cash = [
@@ -1450,7 +1449,7 @@ def test_kis_portfolio_falls_back_to_balance_cash_when_orderable_usd_fails(monke
         raising=False,
     )
 
-    raw = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    raw = _make_kis_portfolio_adapter().fetch_account_data()
     portfolio = KisPortfolioSourceAdapter._convert_kis_to_standard(raw)
 
     usd_cash = [
@@ -1486,7 +1485,7 @@ def test_kis_portfolio_keeps_zero_orderable_usd(monkeypatch):
         raising=False,
     )
 
-    raw = KisPortfolioSourceAdapter._fetch_kis_account_data()
+    raw = _make_kis_portfolio_adapter().fetch_account_data()
     portfolio = KisPortfolioSourceAdapter._convert_kis_to_standard(raw)
 
     usd_cash = [
@@ -1668,8 +1667,10 @@ def test_order_admin_notifies_order_modified_callback_on_toss_modify(monkeypatch
     from infrastructure.toss import order_admin as toss_order_admin
 
     linked = []
-    order_admin.configure_order_modified_callback(
-        lambda broker, old_id, new_id: linked.append((broker, old_id, new_id))
+    coordinator = order_admin.OrderAdminCoordinator(
+        on_order_modified=lambda broker, old_id, new_id: linked.append(
+            (broker, old_id, new_id)
+        )
     )
     monkeypatch.setattr(toss_order_admin.auth, "load_access_token", lambda: "token")
     monkeypatch.setattr(toss_order_admin.account_cache, "get_default_account_seq", lambda _tok: 7)
@@ -1678,15 +1679,12 @@ def test_order_admin_notifies_order_modified_callback_on_toss_modify(monkeypatch
         "modify_order",
         lambda **_kw: {"orderId": "toss-new-2"},
     )
-    try:
-        res, err = order_admin.execute_manage_action(
-            "TOSS",
-            "1",
-            {"orderId": "toss-old-1", "symbol": "SOXL", "currency": "USD"},
-            new_price="26.00",
-        )
-        assert err is None
-        assert res is not None
-        assert linked == [("toss", "toss-old-1", "toss-new-2")]
-    finally:
-        order_admin.configure_order_modified_callback(None)
+    res, err = coordinator.execute_manage_action(
+        "TOSS",
+        "1",
+        {"orderId": "toss-old-1", "symbol": "SOXL", "currency": "USD"},
+        new_price="26.00",
+    )
+    assert err is None
+    assert res is not None
+    assert linked == [("toss", "toss-old-1", "toss-new-2")]

@@ -5,7 +5,6 @@ import logging
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 from domain.portfolio.scope import empty_portfolio_source
-from infrastructure.portfolio.kis_source import fetch_kis_portfolio_source
 
 _empty_source = empty_portfolio_source
 
@@ -54,24 +53,41 @@ def fetch_toss_exchange_rate() -> Tuple[Optional[float], Optional[str]]:
         return None, str(error)
 
 
-def fetch_toss_portfolio_source() -> Tuple[Dict[str, Any], Optional[str]]:
-    """Fetch Toss source data and emit portfolio alerts."""
+def _emit_alert(
+    publish_alert: Optional[Callable[[str, str], None]],
+    message: str,
+    level: str,
+) -> None:
+    if publish_alert is None:
+        return
+    try:
+        publish_alert(message, level)
+    except Exception as error:
+        logging.warning("[Portfolio] Alert publication failed: %s", error)
+
+
+def fetch_toss_portfolio_source(
+    *,
+    publish_alert: Optional[Callable[[str, str], None]] = None,
+) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Fetch Toss source data and emit portfolio alerts via injected publisher."""
     from infrastructure.toss.portfolio import fetch_toss_portfolio
 
     try:
-        _publish_alert("[Toss] Fetching Toss API data...", "INFO")
+        _emit_alert(publish_alert, "[Toss] Fetching Toss API data...", "INFO")
         toss_data, toss_error = fetch_toss_portfolio()
         if toss_error:
-            _publish_alert(f"Toss Warning: {toss_error}", "WARN")
+            _emit_alert(publish_alert, f"Toss Warning: {toss_error}", "WARN")
         else:
-            _publish_alert(
+            _emit_alert(
+                publish_alert,
                 f"[Toss] {len(toss_data.get('holdings', []))} holdings loaded",
                 "SUCCESS",
             )
         return toss_data, toss_error
     except Exception as error:
         toss_error = str(error)
-        _publish_alert(f"Toss Warning: {toss_error}", "WARN")
+        _emit_alert(publish_alert, f"Toss Warning: {toss_error}", "WARN")
         return _empty_source(), toss_error
 
 
@@ -97,38 +113,19 @@ def fetch_toss_prices(tickers: Iterable[str]) -> Dict[str, float]:
         return {}
 
 
-_warning_notifier = None
-_alert_publisher: Optional[Callable[[str, str], None]] = None
+def build_warning_notifier(
+    *,
+    publish_alert: Optional[Callable[[str, str], None]] = None,
+    notify: Optional[Callable[[str], None]] = None,
+) -> Callable[[str], None]:
+    """Build an instance-scoped portfolio warning publisher."""
 
+    def send_warning(message: str) -> None:
+        _emit_alert(publish_alert, message, "WARNING")
+        if notify is not None:
+            try:
+                notify(message)
+            except Exception as error:
+                logging.warning("[Portfolio] Telegram warning failed: %s", error)
 
-def configure_alert_publisher(
-    publisher: Optional[Callable[[str, str], None]],
-) -> None:
-    """Inject local portfolio alert delivery at composition time."""
-    global _alert_publisher
-    _alert_publisher = publisher
-
-
-def _publish_alert(message: str, level: str) -> None:
-    if _alert_publisher is None:
-        return
-    try:
-        _alert_publisher(message, level)
-    except Exception as error:
-        logging.warning("[Portfolio] Alert publication failed: %s", error)
-
-
-def configure_warning_notifier(notifier) -> None:
-    """Inject optional operator notification delivery at composition time."""
-    global _warning_notifier
-    _warning_notifier = notifier
-
-
-def send_telegram_warning(message: str) -> None:
-    """Send a portfolio warning to Telegram and the local alert stream."""
-    _publish_alert(message, "WARNING")
-    if _warning_notifier is not None:
-        try:
-            _warning_notifier(message)
-        except Exception as error:
-            logging.warning("[Portfolio] Telegram warning failed: %s", error)
+    return send_warning

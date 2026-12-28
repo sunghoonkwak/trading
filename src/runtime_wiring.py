@@ -53,6 +53,27 @@ def build_order_reconciler(order_lifecycle_service: Any) -> Callable[..., dict[s
     return reconcile
 
 
+def build_order_admin_coordinator(order_lifecycle_service: Any = None) -> Any:
+    """Compose one instance-owned cross-broker OrderAdminCoordinator."""
+    from infrastructure import order_admin
+
+    coordinator_cls = getattr(order_admin, "OrderAdminCoordinator", None)
+    if coordinator_cls is None:
+        return order_admin
+    return coordinator_cls(
+        on_order_modified=(
+            order_lifecycle_service.link_replaced_order
+            if order_lifecycle_service is not None
+            else None
+        ),
+        submission_tracker=(
+            order_lifecycle_service.track_submission
+            if order_lifecycle_service is not None
+            else None
+        ),
+    )
+
+
 def configure_gsheet_source(config_root: str) -> None:
     """Configure the private Google Sheets service-account file path."""
     from infrastructure.gsheet import configure_service_account_file
@@ -60,45 +81,42 @@ def configure_gsheet_source(config_root: str) -> None:
     configure_service_account_file(os.path.join(config_root, "service-account.json"))
 
 
-def configure_kis_portfolio_source(*, display_module: Any, trading_config: Any) -> None:
-    """Configure KIS portfolio source feature flags, alerts, and serialized worker."""
-    from infrastructure import runtime_settings
-    from infrastructure.kis.worker import WorkerSerializedKisOperations
-    from infrastructure.portfolio.kis_source import (
-        configure_alert_publisher,
-        configure_feature_flags,
-        configure_serialized_operations,
-    )
-
-    configure_feature_flags(
-        rest_api_enabled=runtime_settings.is_kis_rest_api_enabled,
-        domestic_enabled=runtime_settings.is_kis_domestic_enabled,
-    )
-    configure_alert_publisher(display_module.add_alert)
-    configure_serialized_operations(WorkerSerializedKisOperations())
-
-
-def build_portfolio_retrieval_service(*, publish_alert: Callable[[str, str], None]) -> Any:
+def build_portfolio_retrieval_service(
+    *,
+    publish_alert: Callable[[str, str], None],
+    notify_warning: Callable[[str], None] | None = None,
+) -> Any:
     """Compose the application portfolio retrieval service from infrastructure sources."""
     from application.portfolio_retrieval_service import PortfolioRetrievalService
+    from infrastructure import runtime_settings
+    from infrastructure.kis.worker import WorkerSerializedKisOperations
     from infrastructure.portfolio.integration import (
+        build_warning_notifier,
         fetch_toss_exchange_rate,
         fetch_toss_portfolio_source,
         fetch_toss_prices,
         get_cached_gsheet_portfolio,
-        send_telegram_warning,
     )
-    from infrastructure.portfolio.kis_source import fetch_kis_portfolio_source
+    from infrastructure.portfolio.kis_source import KisPortfolioSourceAdapter
     from infrastructure.toss.portfolio import TOSS_ACCOUNT_KEY
 
+    kis_adapter = KisPortfolioSourceAdapter(
+        rest_api_enabled=runtime_settings.is_kis_rest_api_enabled,
+        domestic_enabled=runtime_settings.is_kis_domestic_enabled,
+        alert_publisher=publish_alert,
+        serialized_operations=WorkerSerializedKisOperations(),
+    )
     return PortfolioRetrievalService(
-        fetch_kis=fetch_kis_portfolio_source,
-        fetch_toss=fetch_toss_portfolio_source,
+        fetch_kis=kis_adapter.fetch,
+        fetch_toss=lambda: fetch_toss_portfolio_source(publish_alert=publish_alert),
         get_cached_gsheet=get_cached_gsheet_portfolio,
         fetch_toss_exchange_rate=fetch_toss_exchange_rate,
         fetch_toss_prices=fetch_toss_prices,
         publish_alert=publish_alert,
-        publish_warning=send_telegram_warning,
+        publish_warning=build_warning_notifier(
+            publish_alert=publish_alert,
+            notify=notify_warning,
+        ),
         toss_account_key=TOSS_ACCOUNT_KEY,
     )
 
@@ -116,14 +134,12 @@ def build_portfolio_service(
     from infrastructure.config import ConfigFile, load_json, save_json
     from infrastructure.market_signals import get_fear_and_greed
     from infrastructure.system_state import is_kis_ready
+    from interfaces.telegram.utils import send_notification
 
     configure_gsheet_source(config_root)
-    configure_kis_portfolio_source(
-        display_module=display_module,
-        trading_config=trading_config,
-    )
     portfolio_source = build_portfolio_retrieval_service(
         publish_alert=display_module.add_alert,
+        notify_warning=send_notification,
     )
     return PortfolioService(
         is_kis_ready=is_kis_ready,
@@ -213,6 +229,7 @@ def build_telegram_init_kwargs(
     runtime_controller: Any,
     credentials_loader: Callable[[], tuple[str | None, str | None]],
     display_module: Any,
+    order_admin_coordinator: Any = None,
 ) -> dict[str, Any]:
     """Assemble explicit Telegram adapter dependencies."""
     from application.gsheet_sync_service import GsheetSyncService
@@ -222,7 +239,7 @@ def build_telegram_init_kwargs(
     )
     from application.strategy_execution import normalize_strategy_history_date
     from domain.portfolio.weights import get_cash_weight
-    from infrastructure import market_data, market_signals, order_admin
+    from infrastructure import market_data, market_signals
     from infrastructure import trading_configuration as stock_configuration
     from infrastructure.config import ConfigFile, file_lock, load_json, save_json
     from infrastructure.gsheet import apply_cell_updates, fetch_sync_rows
@@ -234,6 +251,7 @@ def build_telegram_init_kwargs(
     from interfaces.telegram.portfolio import PortfolioCommandDependencies
     from interfaces.telegram.strategy import StrategyCommandDependencies
 
+    order_admin = order_admin_coordinator or build_order_admin_coordinator()
     return {
         "portfolio_dependencies": PortfolioCommandDependencies(
             reader=portfolio_service_factory(),
@@ -260,7 +278,9 @@ def build_telegram_init_kwargs(
         "gsheet_dependencies": GsheetCommandDependencies(
             refresh_gsheet_cache=refresh_gsheet_cache,
             gsheet_sync_service=GsheetSyncService(
-                fetch_toss=fetch_toss_portfolio_source,
+                fetch_toss=lambda: fetch_toss_portfolio_source(
+                    publish_alert=display_module.add_alert
+                ),
                 fetch_sheet_rows=fetch_sync_rows,
                 apply_sheet_updates=apply_cell_updates,
                 refresh_gsheet_cache=refresh_gsheet_cache,
@@ -293,16 +313,12 @@ def build_telegram_init_kwargs(
 
 
 def wire_telegram_notification_adapters(*, display_module: Any) -> None:
-    """Connect KIS and portfolio adapters to the initialized Telegram sender."""
+    """Connect KIS and Toss adapters to the initialized Telegram sender."""
     from infrastructure.kis.event_handler import (
         configure_notification_sender as configure_kis_event_notification_sender,
     )
     from infrastructure.kis.vendor_callbacks import (
         configure_notification_sender as configure_kis_vendor_notification_sender,
-    )
-    from infrastructure.portfolio.integration import (
-        configure_alert_publisher,
-        configure_warning_notifier,
     )
     from infrastructure.toss.ws.event_handler import (
         configure_notification_sender as configure_toss_ws_notification_sender,
@@ -312,8 +328,6 @@ def wire_telegram_notification_adapters(*, display_module: Any) -> None:
     configure_kis_event_notification_sender(send_notification)
     configure_kis_vendor_notification_sender(send_notification)
     configure_toss_ws_notification_sender(send_notification)
-    configure_alert_publisher(display_module.add_alert)
-    configure_warning_notifier(send_notification)
 
 
 def _build_websocket_state_publisher(update_state: Any, websocket_status_enum: Any) -> Any:
@@ -343,9 +357,9 @@ def build_toss_websocket_runtime(
     trading_config: Any = None,
     quote_tracker: Any = None,
     order_lifecycle_service: Any = None,
+    order_admin_coordinator: Any = None,
 ) -> tuple[Any, Any]:
     """Compose the Toss WebSocket client and non-blocking order/trade handler."""
-    from infrastructure import order_admin
     from infrastructure import trading_configuration as default_trading_config
     from infrastructure.portfolio.avg_price_cache import PortfolioAvgPriceCache
     from infrastructure.system_state import WebSocketStatus, update_toss_state
@@ -357,6 +371,9 @@ def build_toss_websocket_runtime(
     )
     from interfaces.telegram.utils import send_notification
 
+    order_admin = order_admin_coordinator or build_order_admin_coordinator(
+        order_lifecycle_service
+    )
     config_module = trading_config or default_trading_config
     tracker = quote_tracker or TossQuoteTracker(
         stock_info_lookup=config_module.get_stock_info,
@@ -438,9 +455,9 @@ def configure_kis_runtime_adapters(
     display_module: Any,
     trading_config: Any,
     order_lifecycle_service: Any = None,
+    order_admin_coordinator: Any = None,
 ) -> None:
     """Register KIS state publishers, WebSocket subscriptions, vendor hooks, and worker."""
-    from infrastructure import order_admin
     from infrastructure.credentials import get_secrets_from_password
     from infrastructure.kis import configure_kis_vendor_hooks
     from infrastructure.kis import event_handler as kis_event_handler
@@ -470,6 +487,10 @@ def configure_kis_runtime_adapters(
         ThreadStatus,
         WebSocketStatus,
         update_kis_state,
+    )
+
+    order_admin = order_admin_coordinator or build_order_admin_coordinator(
+        order_lifecycle_service
     )
 
     status_by_phase = {
@@ -532,16 +553,6 @@ def configure_kis_runtime_adapters(
         )
         if callable(configure_recorder):
             configure_recorder(order_lifecycle_service.record_broker_event)
-        configure_modified = getattr(
-            order_admin, "configure_order_modified_callback", None
-        )
-        if callable(configure_modified):
-            configure_modified(order_lifecycle_service.link_replaced_order)
-        configure_tracker = getattr(
-            order_admin, "configure_order_submission_tracker", None
-        )
-        if callable(configure_tracker):
-            configure_tracker(order_lifecycle_service.track_submission)
 
     configure_state_publisher(publish_kis_auth_state)
     configure_runtime_collaborators(
@@ -620,14 +631,15 @@ def build_web_app(
     event_pipe_module: Any,
     run_manual_order_report: Callable[[], None],
     get_quotes_state: Callable[[], dict[str, Any]] | None = None,
+    order_admin_coordinator: Any = None,
 ) -> Any:
     """Compose the FastAPI web dashboard application with explicit dependencies."""
     from application.order_management_service import OrderManagementService
-    from infrastructure import order_admin
     from infrastructure.config import ConfigFile, file_lock, load_json, save_json
     from infrastructure.runtime_settings import ENV_TRUE_VALUES
     from interfaces.web import WebDependencies, create_web_app
 
+    order_admin = order_admin_coordinator or build_order_admin_coordinator()
     portfolio_runner = build_portfolio_runner(config_root=config_root)
     return create_web_app(
         WebDependencies(

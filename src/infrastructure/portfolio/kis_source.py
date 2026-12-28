@@ -34,53 +34,32 @@ class _OverseasAccountResult(TypedDict):
     error: Optional[str]
 
 
-_alert_publisher: Optional[Callable[[str, str], None]] = None
-_rest_api_enabled: Optional[Callable[[], bool]] = None
-_domestic_enabled: Optional[Callable[[], bool]] = None
-_serialized_operations: Optional[SerializedKisOperations] = None
-
-
-def configure_feature_flags(
-    *,
-    rest_api_enabled: Optional[Callable[[], bool]],
-    domestic_enabled: Optional[Callable[[], bool]],
-) -> None:
-    """Inject KIS portfolio feature flags at composition time."""
-    global _rest_api_enabled, _domestic_enabled
-    _rest_api_enabled = rest_api_enabled
-    _domestic_enabled = domestic_enabled
-
-
-def configure_alert_publisher(
-    publisher: Optional[Callable[[str, str], None]],
-) -> None:
-    """Inject KIS portfolio alert delivery at composition time."""
-    global _alert_publisher
-    _alert_publisher = publisher
-
-
-def configure_serialized_operations(
-    operations: Optional[SerializedKisOperations],
-) -> None:
-    """Inject the KIS worker's read-only serialization adapter."""
-    global _serialized_operations
-    _serialized_operations = operations
-
-
-def _publish_alert(message: str, level: str) -> None:
-    if _alert_publisher is None:
-        return
-    try:
-        _alert_publisher(message, level)
-    except Exception as error:
-        logging.warning("[KIS] Portfolio alert publication failed: %s", error)
-
-
 class KisPortfolioSourceAdapter:
-    """KIS-only source adapter."""
+    """KIS-only source adapter with explicit instance-owned collaborators."""
 
     KIS_ACCOUNT_NAME = KIS_ACCOUNT_NAME
     KIS_ACCOUNT_KEY = KIS_ACCOUNT_NAME
+
+    def __init__(
+        self,
+        *,
+        rest_api_enabled: Optional[Callable[[], bool]] = None,
+        domestic_enabled: Optional[Callable[[], bool]] = None,
+        alert_publisher: Optional[Callable[[str, str], None]] = None,
+        serialized_operations: Optional[SerializedKisOperations] = None,
+    ) -> None:
+        self._rest_api_enabled = rest_api_enabled
+        self._domestic_enabled = domestic_enabled
+        self._alert_publisher = alert_publisher
+        self._serialized_operations = serialized_operations
+
+    def _publish_alert(self, message: str, level: str) -> None:
+        if self._alert_publisher is None:
+            return
+        try:
+            self._alert_publisher(message, level)
+        except Exception as error:
+            logging.warning("[KIS] Portfolio alert publication failed: %s", error)
 
     @staticmethod
     def _get_val(d, keys, default=None):
@@ -124,17 +103,18 @@ class KisPortfolioSourceAdapter:
                     return value
         return 0.0
 
-    @classmethod
-    def _fetch_kis_account_data(cls) -> Dict[str, Any]:
+    def fetch_account_data(self) -> Dict[str, Any]:
         """Fetch both domestic and overseas balances from KIS."""
-        if _rest_api_enabled is None or not _rest_api_enabled():
-            return cls._empty_account_data("KIS REST API is disabled")
+        if self._rest_api_enabled is None or not self._rest_api_enabled():
+            return self._empty_account_data("KIS REST API is disabled")
 
-        if _serialized_operations is None:
-            return cls._empty_account_data("KIS operations are not configured")
-        result = _serialized_operations.execute(cls._fetch_kis_account_data_from_api)
+        if self._serialized_operations is None:
+            return self._empty_account_data("KIS operations are not configured")
+        result = self._serialized_operations.execute(
+            self._fetch_kis_account_data_from_api
+        )
         if not result.success or result.value is None:
-            return cls._empty_account_data(result.error or "KIS operation failed")
+            return self._empty_account_data(result.error or "KIS operation failed")
         return result.value
 
     @staticmethod
@@ -150,8 +130,7 @@ class KisPortfolioSourceAdapter:
             "error": error,
         }
 
-    @classmethod
-    def _fetch_kis_account_data_from_api(cls) -> Dict[str, Any]:
+    def _fetch_kis_account_data_from_api(self) -> Dict[str, Any]:
         """Perform vendor reads after the worker has serialized the request."""
         trenv = ka.getTREnv()
         cano = trenv.my_acct
@@ -164,7 +143,7 @@ class KisPortfolioSourceAdapter:
             "krw_orderable": 0,
             "error": None,
         }
-        if _domestic_enabled is not None and _domestic_enabled():
+        if self._domestic_enabled is not None and self._domestic_enabled():
             try:
                 df1, df2 = inquire_balance(
                     env_dv=env_dv,
@@ -182,12 +161,12 @@ class KisPortfolioSourceAdapter:
                         try:
                             kr_res["stocks"].append(
                                 {
-                                    "name": cls._get_val(
+                                    "name": self._get_val(
                                         item, ["prdt_name", "PRDT_NAME"]
                                     ),
-                                    "qty": cls._to_int(item, ["hldg_qty", "HLDG_QTY"]),
-                                    "cur_price": cls._to_float(item, ["prpr", "PRPR"]),
-                                    "avg_price": cls._to_float(
+                                    "qty": self._to_int(item, ["hldg_qty", "HLDG_QTY"]),
+                                    "cur_price": self._to_float(item, ["prpr", "PRPR"]),
+                                    "avg_price": self._to_float(
                                         item,
                                         [
                                             "pchs_avg_pric",
@@ -195,7 +174,7 @@ class KisPortfolioSourceAdapter:
                                             "avg_unpr3",
                                         ],
                                     ),
-                                    "symbol": cls._get_val(item, ["pdno", "PDNO"], ""),
+                                    "symbol": self._get_val(item, ["pdno", "PDNO"], ""),
                                 }
                             )
                         except Exception as e:
@@ -204,7 +183,7 @@ class KisPortfolioSourceAdapter:
                             )
                 if not df2.empty:
                     kr_res["asset"] = df2.iloc[0].to_dict()
-                    kr_res["krw_orderable"] = cls._to_int(
+                    kr_res["krw_orderable"] = self._to_int(
                         kr_res["asset"],
                         ["prvs_rcdl_excc_amt", "PRVS_RCDL_EXCC_AMT"],
                     )
@@ -231,7 +210,7 @@ class KisPortfolioSourceAdapter:
             if not df1.empty:
                 seen = set()
                 for item in df1.to_dict("records"):
-                    symbol = cls._get_val(item, ["pdno", "PDNO"]) or cls._get_val(
+                    symbol = self._get_val(item, ["pdno", "PDNO"]) or self._get_val(
                         item, ["ovrs_pdno", "OVRS_PDNO"]
                     )
                     if not symbol or symbol in seen:
@@ -239,22 +218,22 @@ class KisPortfolioSourceAdapter:
                     try:
                         us_res["stocks"].append(
                             {
-                                "name": cls._get_val(
+                                "name": self._get_val(
                                     item,
                                     ["prdt_name", "PRDT_NAME", "ovrs_prdt_name"],
                                 ),
-                                "qty": cls._to_float(
+                                "qty": self._to_float(
                                     item,
                                     ["ccld_qty_smtl1", "ovrs_cblc_qty", "HLDG_QTY"],
                                 ),
-                                "cur_price": cls._to_float(
+                                "cur_price": self._to_float(
                                     item, ["ovrs_now_pric1", "prpr"]
                                 ),
-                                "avg_price": cls._to_float(
+                                "avg_price": self._to_float(
                                     item, ["avg_unpr3", "pchs_avg_pric"]
                                 ),
                                 "symbol": symbol,
-                                "exchange": cls._get_val(
+                                "exchange": self._get_val(
                                     item, ["ovrs_excg_cd", "OVRS_EXCG_CD"], "US"
                                 ),
                             }
@@ -266,7 +245,7 @@ class KisPortfolioSourceAdapter:
                         )
             if not df2.empty:
                 us_res["asset"].update(df2.iloc[0].to_dict())
-            us_res["exchange_rate"] = cls._get_positive_float_from_frames(
+            us_res["exchange_rate"] = self._get_positive_float_from_frames(
                 (df1, df2),
                 ["bass_exrt", "BASS_EXRT", "frst_bltn_exrt", "FRST_BLTN_EXRT"],
             )
@@ -279,12 +258,12 @@ class KisPortfolioSourceAdapter:
                     item_cd="QQQM",
                     env_dv=env_dv,
                 )
-                us_res["usd_orderable"] = cls._get_positive_float_from_frames(
+                us_res["usd_orderable"] = self._get_positive_float_from_frames(
                     (psamount_df,),
                     ["ovrs_ord_psbl_amt", "OVRS_ORD_PSBL_AMT"],
                 )
                 if us_res["exchange_rate"] <= 0:
-                    us_res["exchange_rate"] = cls._get_positive_float_from_frames(
+                    us_res["exchange_rate"] = self._get_positive_float_from_frames(
                         (psamount_df,),
                         ["exrt", "EXRT"],
                     )
@@ -384,21 +363,18 @@ class KisPortfolioSourceAdapter:
         }
 
 
-_empty_source = empty_portfolio_source
+    def fetch(self):
+        """Fetch KIS holdings and convert them to the standard source format."""
+        self._publish_alert("[KIS] Fetching KIS API data...", "INFO")
+        kis_raw_data = self.fetch_account_data()
 
+        if kis_raw_data.get("error"):
+            self._publish_alert(f"KIS Error: {kis_raw_data['error']}", "WARN")
+            return empty_portfolio_source(), kis_raw_data
 
-def fetch_kis_portfolio_source():
-    """Fetch KIS holdings and convert them to the standard source format."""
-    _publish_alert("[KIS] Fetching KIS API data...", "INFO")
-    kis_raw_data = KisPortfolioSourceAdapter._fetch_kis_account_data()
-
-    if kis_raw_data.get("error"):
-        _publish_alert(f"KIS Error: {kis_raw_data['error']}", "WARN")
-        return _empty_source(), kis_raw_data
-
-    kis_portfolio = KisPortfolioSourceAdapter._convert_kis_to_standard(kis_raw_data)
-    _publish_alert(
-        f"[KIS] {len(kis_portfolio.get('holdings', []))} holdings loaded",
-        "SUCCESS",
-    )
-    return kis_portfolio, kis_raw_data
+        kis_portfolio = self._convert_kis_to_standard(kis_raw_data)
+        self._publish_alert(
+            f"[KIS] {len(kis_portfolio.get('holdings', []))} holdings loaded",
+            "SUCCESS",
+        )
+        return kis_portfolio, kis_raw_data
