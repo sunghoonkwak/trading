@@ -340,6 +340,7 @@ def build_toss_websocket_runtime(
     order_lifecycle_service: Any = None,
 ) -> tuple[Any, Any]:
     """Compose the Toss WebSocket client and non-blocking order/trade handler."""
+    from infrastructure import order_admin
     from infrastructure import trading_configuration as default_trading_config
     from infrastructure.system_state import WebSocketStatus, update_toss_state
     from infrastructure.toss.account_cache import get_default_account_seq
@@ -387,6 +388,7 @@ def build_toss_websocket_runtime(
     event_handler = TossEventHandler(
         notification_sender=send_notification,
         alert_publisher=display_module.add_alert,
+        open_order_sync=order_admin.sync_open_orders,
         stock_info_lookup=config_module.get_stock_info,
         trade_handler=tracker.handle_trade_frame,
         order_event_recorder=(

@@ -17,7 +17,7 @@ backpressure disconnection).
 - Publish dashboard alerts (`add_alert`), HTML-escaped Telegram notifications
   (injected via composition root), immediate dashboard removal on terminal
   events (`FILL`, `CANCELED`, `REJECTED`, `REPLACED`), and coalesced async
-  `sync_open_orders()` refreshes.
+  open-order refreshes via an injected `open_order_sync` callback.
 - When an `order_event_recorder` is injected, record cumulative execution
   updates into `strategy_history.json` and tag logs, alerts, and Telegram
   notifications with `[<STRATEGY>]` or `[MANUAL]`.

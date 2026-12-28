@@ -28,7 +28,6 @@ from domain.order_formatting import (
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
 from infrastructure.display import add_alert, remove_order_state
-from infrastructure.order_admin import sync_open_orders
 
 _MAX_RECENT_ORDER_EVENTS = 1_000
 _EVENT_QUEUE_SIZE = 1_000
@@ -268,7 +267,7 @@ class TossEventHandler:
         notification_sender: Optional[Callable[[str], None]] = None,
         alert_publisher: Callable[..., Any] = add_alert,
         order_remover: Callable[[str], Any] = remove_order_state,
-        open_order_sync: Callable[[], Any] = sync_open_orders,
+        open_order_sync: Optional[Callable[[], Any]] = None,
         stock_info_lookup: Callable[[str], Mapping[str, Any]] = trading_config.get_stock_info,
         trade_handler: Optional[Callable[[Mapping[str, Any]], Any]] = None,
         order_event_recorder: Optional[
@@ -282,7 +281,11 @@ class TossEventHandler:
         self._stock_info_lookup = stock_info_lookup
         self._trade_handler = trade_handler
         self._order_event_recorder = order_event_recorder
-        self._sync_coordinator = _OpenOrderSyncCoordinator(open_order_sync)
+        self._sync_coordinator = (
+            _OpenOrderSyncCoordinator(open_order_sync)
+            if open_order_sync is not None
+            else None
+        )
 
         self._recent_order_events: OrderedDict[tuple[str, ...], None] = OrderedDict()
         self._dedup_lock = threading.Lock()
@@ -382,7 +385,8 @@ class TossEventHandler:
 
     def schedule_open_order_sync(self) -> None:
         """Trigger a coalesced asynchronous REST open-order synchronization."""
-        self._sync_coordinator.schedule()
+        if self._sync_coordinator is not None:
+            self._sync_coordinator.schedule()
 
     def _worker_loop(self) -> None:
         while self._running:
