@@ -4,10 +4,13 @@ Telegram transport utilities.
 """
 import asyncio
 import logging
-from typing import Callable, Optional, cast
+from typing import Callable, Optional, Union, cast
 
 from telegram import Bot, Message, Update
 from telegram.error import NetworkError, TimedOut
+
+from application.ports.contracts import OperatorNotification
+from interfaces.telegram.notification_formatter import format_operator_notification
 
 MAX_RETRIES = 2
 RETRY_DELAY = 1.0  # seconds
@@ -179,13 +182,16 @@ async def wrap_edit_message(chat_id: str, message_id: int, text: str, **kwargs):
                 raise
 
 
-def send_notification(text: str, parse_mode: str = 'HTML'):
+def send_notification(
+    text: Union[str, OperatorNotification],
+    parse_mode: str = 'HTML',
+):
     """
     Thread-safe synchronous notification sender.
     Can be called from any thread (e.g., WebSocket event handler).
 
     Args:
-        text: Message text to send
+        text: Message text or structured OperatorNotification to send
         parse_mode: Parse mode for formatting ('HTML' or 'Markdown')
     """
     global _bot, _chat_id, _main_loop
@@ -194,7 +200,8 @@ def send_notification(text: str, parse_mode: str = 'HTML'):
         logging.warning("[TG] Bot/Loop not initialized for notification")
         return
 
-    if not text:
+    rendered_text = format_operator_notification(text)
+    if not rendered_text:
         return
 
     async def _send():
@@ -202,10 +209,10 @@ def send_notification(text: str, parse_mode: str = 'HTML'):
             try:
                 await _bot.send_message(
                     chat_id=_chat_id,
-                    text=text,
+                    text=rendered_text,
                     parse_mode=parse_mode
                 )
-                first_line = text.split('\n')[0][:80]
+                first_line = rendered_text.split('\n')[0][:80]
                 _alert(f"[TG] {first_line}", "INFO")
                 return
             except (TimedOut, NetworkError) as e:

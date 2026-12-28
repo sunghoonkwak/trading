@@ -76,8 +76,10 @@ def test_reconnection_failure_logs_network_diagnostics_before_notifying(monkeypa
         error="opening handshake timed out",
     )
 
+    from interfaces.telegram.notification_formatter import format_operator_notification
+
     assert diagnostic_attempts == [3]
-    assert notifications == [
+    assert [format_operator_notification(msg) for msg in notifications] == [
         "❌ <b>WebSocket Reconnection Failed</b>\n"
         "Attempt 3 failed.\n"
         "Error: opening handshake timed out"

@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 import websockets
 
+from application.ports.contracts import OperatorNotification
 from infrastructure.event_bus import print_viewer
 from infrastructure.toss.account_cache import get_default_account_seq
 from infrastructure.toss.auth import (
@@ -431,8 +432,13 @@ class TossWebSocketClient:
                         was_reconnect = has_connected_once
                         if failure_count >= RECONNECTION_ALERT_THRESHOLD:
                             self._publish_notification(
-                                "✅ <b>[TOSS] WebSocket Reconnected</b>\n"
-                                f"Successfully reconnected after {failure_count} failed attempt(s)."
+                                OperatorNotification(
+                                    emoji="✅",
+                                    title="[TOSS] WebSocket Reconnected",
+                                    body_lines=(
+                                        f"Successfully reconnected after {failure_count} failed attempt(s).",
+                                    ),
+                                )
                             )
                         failure_count = 0
                         has_connected_once = True
@@ -516,9 +522,14 @@ class TossWebSocketClient:
         self._publish_alert(f"[TOSS] Connection error (#{failure_count}): {error}", "WARNING")
         if failure_count >= RECONNECTION_ALERT_THRESHOLD:
             self._publish_notification(
-                "❌ <b>[TOSS] WebSocket Reconnection Failed</b>\n"
-                f"Attempt {failure_count} failed.\n"
-                f"Error: {error}"
+                OperatorNotification(
+                    emoji="❌",
+                    title="[TOSS] WebSocket Reconnection Failed",
+                    body_lines=(
+                        f"Attempt {failure_count} failed.",
+                        f"Error: {error}",
+                    ),
+                )
             )
 
     async def _send_declaration(

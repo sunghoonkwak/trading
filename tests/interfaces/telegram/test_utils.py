@@ -189,3 +189,33 @@ def test_send_notification_ignores_missing_state_and_empty_text():
         await asyncio.sleep(0)
 
     asyncio.run(exercise())
+
+
+def test_send_notification_renders_operator_notification_to_escaped_html(
+    reset_telegram_utils,
+):
+    from application.ports.contracts import OperatorNotification
+
+    async def exercise():
+        bot = FakeBot()
+        telegram_utils.set_telegram_bot(bot, "chat")
+        telegram_utils.send_notification(
+            OperatorNotification(
+                emoji="✅",
+                title="[TOSS] EXE",
+                header_suffix="Buy A&B <Co>",
+                body_lines=("Qty: 2 @ $10.00",),
+            )
+        )
+        await asyncio.sleep(0)
+        return bot
+
+    bot = asyncio.run(exercise())
+
+    assert bot.sent == [
+        {
+            "chat_id": "chat",
+            "text": "✅ <b>[TOSS] EXE</b> Buy A&amp;B &lt;Co&gt;\nQty: 2 @ $10.00",
+            "parse_mode": "HTML",
+        }
+    ]

@@ -18,6 +18,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from infrastructure.portfolio.avg_price_cache import compute_portfolio_avg_prices
+from interfaces.telegram.notification_formatter import format_operator_notification
 from infrastructure.toss.ws import (
     MAX_SUBSCRIPTIONS_PER_CONNECTION,
     TossEventHandler,
@@ -416,8 +417,8 @@ def test_ws_client_handles_handshake_401_and_notifies_after_threshold(monkeypatc
     client.stop(timeout=2.0)
 
     assert len(refresh_calls) >= 2
-    assert any("Reconnection Failed" in msg for msg in notifications)
-    assert any("WebSocket Reconnected" in msg for msg in notifications)
+    assert any("Reconnection Failed" in str(msg) for msg in notifications)
+    assert any("WebSocket Reconnected" in str(msg) for msg in notifications)
 
 
 def test_ws_client_proactively_refreshes_expiring_token(monkeypatch):
@@ -525,7 +526,9 @@ def _build_handler_with_capture(stock_info=None):
         effects["syncs"] += 1
 
     handler = TossEventHandler(
-        notification_sender=effects["notifications"].append,
+        notification_sender=lambda msg: effects["notifications"].append(
+            format_operator_notification(msg)
+        ),
         alert_publisher=lambda msg, level="INFO": effects["alerts"].append((msg, level)),
         order_remover=effects["removed"].append,
         open_order_sync=fake_sync,
@@ -1022,7 +1025,11 @@ def test_toss_event_handler_tags_strategy_vs_manual_and_forwards_execution_metri
     assert recorded[0].filled_amount == 253.5
     assert recorded[0].commission == 0.25
     assert recorded[0].tax == 0.0
-    assert "✅ <b>[TOSS][RAOEO] EXE</b> LOC Buy SOXL" in notifications[0]
-    assert "✅ <b>[TOSS][MANUAL] EXE</b> LOC Buy SOXL" in notifications[1]
+    assert "✅ <b>[TOSS][RAOEO] EXE</b> LOC Buy SOXL" in format_operator_notification(
+        notifications[0]
+    )
+    assert "✅ <b>[TOSS][MANUAL] EXE</b> LOC Buy SOXL" in format_operator_notification(
+        notifications[1]
+    )
     assert alerts[0][0].startswith("[TOSS][RAOEO][EXE]")
     assert alerts[1][0].startswith("[TOSS][MANUAL][EXE]")

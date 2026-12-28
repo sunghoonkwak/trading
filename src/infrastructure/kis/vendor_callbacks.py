@@ -3,6 +3,7 @@
 import logging
 from typing import Any, Callable, Optional
 
+from application.ports.contracts import OperatorNotification
 from infrastructure.kis.logger import (
     log_api_request_debug,
     log_api_resp_debug,
@@ -39,7 +40,7 @@ def configure_notification_sender(sender) -> None:
     _notification_sender = sender
 
 
-def _send_notification(message: str, *, parse_mode: str = "HTML") -> None:
+def _send_notification(message: Any, *, parse_mode: str = "HTML") -> None:
     if _notification_sender is not None:
         _notification_sender(message, parse_mode=parse_mode)
 
@@ -85,9 +86,14 @@ def _handle_websocket_event(event: str, **payload: Any) -> None:
         )
     elif event == "approval_refresh_failure":
         _send_notification(
-            "🔑 <b>Approval Key Refresh Failed</b>\n"
-            f"Error: {payload['error']}\n"
-            "Manual intervention may be required.",
+            OperatorNotification(
+                emoji="🔑",
+                title="Approval Key Refresh Failed",
+                body_lines=(
+                    f"Error: {payload['error']}",
+                    "Manual intervention may be required.",
+                ),
+            ),
             parse_mode="HTML",
         )
 

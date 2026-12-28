@@ -151,3 +151,24 @@ class OrderAttribution:
     reason: str
     correlation_id: str | None
     execution_status: str
+
+
+@dataclass(frozen=True)
+class OperatorNotification:
+    """Channel-neutral operational alert emitted by infrastructure adapters."""
+
+    title: str
+    body_lines: tuple[str, ...] = ()
+    emoji: str = ""
+    header_suffix: str = ""
+
+    def to_plain_text(self) -> str:
+        prefix = f"{self.emoji} " if self.emoji else ""
+        suffix = f" {self.header_suffix}" if self.header_suffix else ""
+        header = f"{prefix}{self.title}{suffix}"
+        if not self.body_lines:
+            return header
+        return "\n".join((header, *self.body_lines))
+
+    def __str__(self) -> str:
+        return self.to_plain_text()

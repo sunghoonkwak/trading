@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable, ContextManager, Mapping, cast
 from urllib import error, request
 
+from application.ports.contracts import OperatorNotification
 from application.ports.redaction import REDACTION_MASK, is_sensitive_key, redact_value
 from infrastructure.toss.rate_limit import DEFAULT_RATE_LIMIT_MANAGER, TossRateLimitManager
 
@@ -387,10 +388,14 @@ def _send_failure_notification(
         if sender is None:
             return
         sender(
-            "<b>Toss API query failed</b>\n"
-            f"Group: {group}\n"
-            f"Action: {action_name}\n"
-            f"{message}"
+            OperatorNotification(
+                title="Toss API query failed",
+                body_lines=(
+                    f"Group: {group}",
+                    f"Action: {action_name}",
+                    message,
+                ),
+            )
         )
     except Exception as exc:
         logging.warning("[TossAPI] failed to send query failure notification: %s", exc)

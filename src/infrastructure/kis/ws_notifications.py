@@ -1,5 +1,7 @@
 """KIS WebSocket reconnection notification policy."""
 
+from application.ports.contracts import OperatorNotification
+
 RECONNECTION_ALERT_THRESHOLD = 3
 
 
@@ -13,16 +15,24 @@ def should_notify_reconnection_success(failed_attempts: int) -> bool:
     return failed_attempts >= RECONNECTION_ALERT_THRESHOLD
 
 
-def build_reconnection_failure_message(attempt_number: int, error: object) -> str:
-    return (
-        f"❌ <b>WebSocket Reconnection Failed</b>\n"
-        f"Attempt {attempt_number} failed.\n"
-        f"Error: {error}"
+def build_reconnection_failure_message(
+    attempt_number: int, error: object
+) -> OperatorNotification:
+    return OperatorNotification(
+        emoji="❌",
+        title="WebSocket Reconnection Failed",
+        body_lines=(
+            f"Attempt {attempt_number} failed.",
+            f"Error: {error}",
+        ),
     )
 
 
-def build_reconnection_success_message(failed_attempts: int) -> str:
-    return (
-        f"✅ <b>WebSocket Reconnected</b>\n"
-        f"Successfully reconnected after {failed_attempts} failed attempt(s)."
+def build_reconnection_success_message(failed_attempts: int) -> OperatorNotification:
+    return OperatorNotification(
+        emoji="✅",
+        title="WebSocket Reconnected",
+        body_lines=(
+            f"Successfully reconnected after {failed_attempts} failed attempt(s).",
+        ),
     )

@@ -1,7 +1,6 @@
 """Helpers for normalizing KIS WebSocket records."""
 
-from html import escape
-
+from application.ports.contracts import OperatorNotification
 from application.ports.redaction import REDACTION_MASK, is_sensitive_key, redact_value
 
 SENSITIVE_COLUMNS = {
@@ -63,13 +62,16 @@ def build_schema_drift_alert(
     note: str,
     field_count: int,
     column_count: int,
-) -> str:
-    """Build a Telegram-safe schema drift alert without raw record values."""
-    return (
-        "⚠️ <b>KIS WebSocket schema drift</b>\n"
-        f"TR: {escape(tr_id)}\n"
-        f"Action: {escape(note)}\n"
-        f"fields={field_count} columns={column_count}"
+) -> OperatorNotification:
+    """Build a channel-neutral schema drift alert without raw record values."""
+    return OperatorNotification(
+        emoji="⚠️",
+        title="KIS WebSocket schema drift",
+        body_lines=(
+            f"TR: {tr_id}",
+            f"Action: {note}",
+            f"fields={field_count} columns={column_count}",
+        ),
     )
 
 

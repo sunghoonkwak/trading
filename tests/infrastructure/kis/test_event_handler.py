@@ -389,7 +389,7 @@ def test_kis_overseas_order_tags_strategy_and_manual_when_recorder_configured(
     assert recorded_events[0].original_order_id is None
     assert recorded_events[0].filled_qty == 5.0
     assert recorded_events[0].filled_price == 25.4
-    assert "[KIS][RAOEO] EXE" in effects["notifications"][0]
-    assert "[KIS][MANUAL] EXE" in effects["notifications"][1]
+    assert "[KIS][RAOEO] EXE" in str(effects["notifications"][0])
+    assert "[KIS][MANUAL] EXE" in str(effects["notifications"][1])
     assert effects["alerts"][0][0][0].startswith("[KIS][RAOEO][EXE]")
     assert effects["alerts"][1][0][0].startswith("[KIS][MANUAL][EXE]")

@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """Packet handling infrastructure for KIS WebSocket events."""
-import html
 import logging
 from collections import OrderedDict
 from datetime import datetime
@@ -10,7 +9,11 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from application.ports.contracts import BrokerOrderEvent, OrderAttribution
+from application.ports.contracts import (
+    BrokerOrderEvent,
+    OperatorNotification,
+    OrderAttribution,
+)
 from domain.order_formatting import mask_order_id
 from domain.portfolio.symbols import is_krx_symbol
 from infrastructure import trading_configuration as trading_config
@@ -483,8 +486,15 @@ def _handle_domestic_order(row) -> bool:
 
         # Send to Telegram
         emoji = {"ODR": "📝", "EXE": "✅", "CAN": "❌", "COR": "✏️", "REJ": "🚫"}.get(tag, "📌")
-        tg_header = f"{html.escape(origin_prefix)} {tag}" if origin_prefix else tag
-        _send_notification(f"{emoji} <b>{tg_header}</b> {side} {name}\nQty: {qty} @ {price}")
+        tg_header = f"{origin_prefix} {tag}" if origin_prefix else tag
+        _send_notification(
+            OperatorNotification(
+                emoji=emoji,
+                title=tg_header,
+                header_suffix=f"{side} {name}",
+                body_lines=(f"Qty: {qty} @ {price}",),
+            )
+        )
 
         # Immediate UI update: remove from list if canceled or executed
         if tag in ["CAN", "EXE"]:
@@ -614,8 +624,15 @@ def _handle_overseas_order(tr_id: str, row) -> bool:
 
         # Send to Telegram
         emoji = {"ODR": "📝", "EXE": "✅", "CAN": "❌", "COR": "✏️", "REJ": "🚫"}.get(tag, "📌")
-        tg_header = f"{html.escape(origin_prefix)} {tag}" if origin_prefix else tag
-        _send_notification(f"{emoji} <b>{tg_header}</b> {side} {code}\nQty: {qty} @ {price}")
+        tg_header = f"{origin_prefix} {tag}" if origin_prefix else tag
+        _send_notification(
+            OperatorNotification(
+                emoji=emoji,
+                title=tg_header,
+                header_suffix=f"{side} {code}",
+                body_lines=(f"Qty: {qty} @ {price}",),
+            )
+        )
 
         # Immediate UI update: remove from list if canceled or executed
         if tag in ["CAN", "EXE"]:

@@ -7,7 +7,6 @@ hits the 2-second LOSSLESS backpressure disconnect limit.
 
 from __future__ import annotations
 
-import html
 import logging
 import queue
 import threading
@@ -18,7 +17,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 
-from application.ports.contracts import BrokerOrderEvent, OrderAttribution
+from application.ports.contracts import (
+    BrokerOrderEvent,
+    OperatorNotification,
+    OrderAttribution,
+)
 from domain.order_formatting import (
     format_iso_order_time,
     format_order_quantity,
@@ -556,15 +559,13 @@ class TossEventHandler:
             level=alert_level,
         )
 
-        safe_tag = html.escape(tag)
-        safe_side = html.escape(side_label)
-        safe_target = html.escape(display_target)
-        safe_qty = html.escape(qty_text)
-        safe_price = html.escape(price_text)
-        safe_origin = html.escape(origin_badge)
         self._send_notification(
-            f"{emoji} <b>[TOSS]{safe_origin} {safe_tag}</b> {safe_side} {safe_target}\n"
-            f"Qty: {safe_qty} @ {safe_price}"
+            OperatorNotification(
+                emoji=emoji,
+                title=f"[TOSS]{origin_badge} {tag}",
+                header_suffix=f"{side_label} {display_target}",
+                body_lines=(f"Qty: {qty_text} @ {price_text}",),
+            )
         )
 
         if event.event in _TERMINAL_EVENTS:

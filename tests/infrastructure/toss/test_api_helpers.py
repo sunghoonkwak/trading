@@ -879,7 +879,7 @@ class TossRateLimitTest(unittest.TestCase):
             timeout=10.0,
             urlopen=fake_urlopen,
             rate_limiter=manager,
-            notify_func=notifications.append,
+            notify_func=lambda msg: notifications.append(str(msg)),
             token_refresher=fake_refresh,
         )
 
@@ -1088,7 +1088,7 @@ class TossRateLimitTest(unittest.TestCase):
                 timeout=10.0,
                 urlopen=fake_urlopen,
                 rate_limiter=manager,
-                notify_func=notifications.append,
+                notify_func=lambda msg: notifications.append(str(msg)),
             )
 
         self.assertEqual(len(notifications), 1)
@@ -1127,7 +1127,7 @@ class TossRateLimitTest(unittest.TestCase):
                 timeout=10.0,
                 urlopen=fake_urlopen,
                 rate_limiter=manager,
-                notify_func=notifications.append,
+                notify_func=lambda msg: notifications.append(str(msg)),
             )
 
         self.assertEqual(len(notifications), 1)
@@ -1170,7 +1170,7 @@ class TossRateLimitTest(unittest.TestCase):
                 timeout=10.0,
                 urlopen=fake_urlopen,
                 rate_limiter=manager,
-                notify_func=notifications.append,
+                notify_func=lambda msg: notifications.append(str(msg)),
             )
 
         self.assertEqual(len(notifications), 1)
@@ -1195,7 +1195,7 @@ class TossRateLimitTest(unittest.TestCase):
                 timeout=10.0,
                 urlopen=fake_urlopen,
                 rate_limiter=manager,
-                notify_func=notifications.append,
+                notify_func=lambda msg: notifications.append(str(msg)),
             )
 
         self.assertEqual(len(notifications), 1)
@@ -1230,7 +1230,7 @@ class TossRateLimitTest(unittest.TestCase):
                 timeout=10.0,
                 urlopen=lambda *_args, **_kwargs: MalformedResponse(),
                 rate_limiter=manager,
-                notify_func=notifications.append,
+                notify_func=lambda msg: notifications.append(str(msg)),
             )
 
         self.assertEqual(len(notifications), 1)
@@ -1251,7 +1251,7 @@ class TossRateLimitTest(unittest.TestCase):
                 timeout=10.0,
                 urlopen=lambda *_args, **_kwargs: _response([]),
                 rate_limiter=manager,
-                notify_func=notifications.append,
+                notify_func=lambda msg: notifications.append(str(msg)),
             )
 
         self.assertEqual(len(notifications), 1)

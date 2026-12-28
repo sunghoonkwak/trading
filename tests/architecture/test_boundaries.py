@@ -321,3 +321,17 @@ def test_no_runtime_module_or_package_import_cycles():
                 package_graph[src_pkg].add(dst_pkg)
 
     assert _find_strongly_connected_components(package_graph) == []
+
+
+def test_infrastructure_contains_no_telegram_html_markup():
+    infra_root = SRC_DIR / "infrastructure"
+    html_markers = ("<b>", "</b>", "<code>", "</code>", "<i>", "</i>")
+    offenders: list[str] = []
+    for path in sorted(infra_root.rglob("*.py")):
+        rel = path.relative_to(SRC_DIR).as_posix()
+        if rel.startswith("infrastructure/kis/kis_api/"):
+            continue
+        text = path.read_text(encoding="utf-8")
+        if any(marker in text for marker in html_markers):
+            offenders.append(rel)
+    assert offenders == []

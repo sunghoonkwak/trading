@@ -328,11 +328,12 @@ def test_build_schema_drift_alert_has_summary_without_raw_record():
         field_count=24,
         column_count=25,
     )
+    rendered = str(alert)
 
-    assert "KIS WebSocket schema drift" in alert
-    assert "TR: H0GSCNI0" in alert
-    assert "fields=24 columns=25" in alert
-    assert "record=" not in alert
+    assert "KIS WebSocket schema drift" in rendered
+    assert "TR: H0GSCNI0" in rendered
+    assert "fields=24 columns=25" in rendered
+    assert "record=" not in rendered
 
 
 def test_ws_manager_keeps_thread_reference_when_stop_times_out(monkeypatch):

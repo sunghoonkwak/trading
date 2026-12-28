@@ -17,3 +17,5 @@ import concrete KIS, Toss, application service, or interface modules.
   ambiguous outcome.
 - `BrokerOrderEvent` and `OrderAttribution` define the broker-neutral order
   lifecycle DTOs exchanged between broker adapters and `OrderLifecycleService`.
+- `OperatorNotification` defines channel-neutral operational alerts emitted by
+  infrastructure adapters and rendered by transport formatters.
