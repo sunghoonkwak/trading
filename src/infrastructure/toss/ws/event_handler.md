@@ -18,6 +18,11 @@ backpressure disconnection).
   (injected via composition root), immediate dashboard removal on terminal
   events (`FILL`, `CANCELED`, `REJECTED`, `REPLACED`), and coalesced async
   open-order refreshes via an injected `open_order_sync` callback.
+- Normalize amount-based / fractional market buy fills (and `PARTIAL_FILL`
+  frames whose `order.status` is already `FILLED`) to `FILL` (`EXE`) with
+  actual filled quantity, execution price, and filled notional amount
+  (`Qty: <filled> @ $<price> ($<amount>)`) instead of misleading `PARTIAL`
+  fractions.
 - When an `order_event_recorder` is injected, record cumulative execution
   updates into `strategy_history.json` and tag logs, alerts, and Telegram
   notifications with `[<STRATEGY>]` or `[MANUAL]`.

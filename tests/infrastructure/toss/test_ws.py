@@ -95,6 +95,7 @@ def _sample_order_frame(
     currency: str = "USD",
     filled_quantity: str = "10",
     average_filled_price: str | None = "25.35",
+    filled_amount: str | None = "253.5",
     canceled_at: str | None = None,
 ) -> dict:
     return {
@@ -119,7 +120,7 @@ def _sample_order_frame(
                 "execution": {
                     "filledQuantity": filled_quantity,
                     "averageFilledPrice": average_filled_price,
-                    "filledAmount": "253.5",
+                    "filledAmount": filled_amount,
                     "commission": "0.25",
                     "tax": "0",
                     "settlementDate": "2026-12-29",
@@ -582,6 +583,104 @@ def test_partial_fills_keep_distinct_filled_quantities_and_do_not_remove_order()
     assert "Qty: 7/10 @ $25.20" in effects["notifications"][1]
     assert effects["removed"] == []
     assert effects["syncs"] == 2
+
+
+def test_fractional_market_buy_normalizes_partial_fill_and_displays_filled_amount():
+    handler, effects = _build_handler_with_capture()
+
+    # Price rose -> Toss WS sends PARTIAL_FILL because filledQuantity < estimated quantity
+    handler.process_frame(
+        _sample_order_frame(
+            event="PARTIAL_FILL",
+            status="PARTIAL_FILLED",
+            order_id="ord-nvda-frac-1",
+            symbol="NVDA",
+            side="BUY",
+            order_type="MARKET",
+            time_in_force="DAY",
+            price=None,
+            quantity="0.268333",
+            order_amount=None,
+            filled_quantity="0.267388",
+            average_filled_price="138.487699",
+            filled_amount="37.029949",
+        )
+    )
+    # Same price -> Toss WS sends FILL; filled_amount missing falls back to qty * price
+    handler.process_frame(
+        _sample_order_frame(
+            event="FILL",
+            status="FILLED",
+            order_id="ord-qld-frac-2",
+            symbol="QLD",
+            side="BUY",
+            order_type="MARKET",
+            time_in_force="DAY",
+            price=None,
+            quantity="0.485197",
+            order_amount=None,
+            filled_quantity="0.485197",
+            average_filled_price="76.34",
+            filled_amount=None,
+        )
+    )
+    # Price dropped -> filledQuantity > estimated quantity
+    handler.process_frame(
+        _sample_order_frame(
+            event="FILL",
+            status="FILLED",
+            order_id="ord-nvda-frac-3",
+            symbol="NVDA",
+            side="BUY",
+            order_type="MARKET",
+            time_in_force="DAY",
+            price=None,
+            quantity="0.260243",
+            order_amount="37.22",
+            filled_quantity="0.262908",
+            average_filled_price="141.57",
+            filled_amount="37.219886",
+        )
+    )
+
+    assert effects["alerts"] == [
+        ("[TOSS][EXE] Market Buy NVDA 0.267388 @ $138.49 ($37.03)", "INFO"),
+        ("[TOSS][EXE] Market Buy QLD 0.485197 @ $76.34 ($37.04)", "INFO"),
+        ("[TOSS][EXE] Market Buy NVDA 0.262908 @ $141.57 ($37.22)", "INFO"),
+    ]
+    assert effects["notifications"] == [
+        "✅ <b>[TOSS] EXE</b> Market Buy NVDA\nQty: 0.267388 @ $138.49 ($37.03)",
+        "✅ <b>[TOSS] EXE</b> Market Buy QLD\nQty: 0.485197 @ $76.34 ($37.04)",
+        "✅ <b>[TOSS] EXE</b> Market Buy NVDA\nQty: 0.262908 @ $141.57 ($37.22)",
+    ]
+    assert effects["removed"] == ["ord-nvda-frac-1", "ord-qld-frac-2", "ord-nvda-frac-3"]
+
+
+def test_fractional_market_sell_partial_fill_remains_partial():
+    handler, effects = _build_handler_with_capture()
+
+    handler.process_frame(
+        _sample_order_frame(
+            event="PARTIAL_FILL",
+            status="PARTIAL_FILLED",
+            order_id="ord-aapl-sell-1",
+            symbol="AAPL",
+            side="SELL",
+            order_type="MARKET",
+            time_in_force="DAY",
+            price=None,
+            quantity="1.5",
+            order_amount=None,
+            filled_quantity="0.5",
+            average_filled_price="200.00",
+            filled_amount="100.00",
+        )
+    )
+
+    assert effects["notifications"] == [
+        "🟡 <b>[TOSS] PARTIAL</b> Market Sell AAPL\nQty: 0.5/1.5 @ $200.00"
+    ]
+    assert effects["removed"] == []
 
 
 def test_kr_order_and_alphanumeric_krx_symbol_formatting():

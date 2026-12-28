@@ -8,6 +8,7 @@ hits the 2-second LOSSLESS backpressure disconnect limit.
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 import time
@@ -107,6 +108,67 @@ class ParsedTossOrderEvent:
 
 _mask_order_id = mask_order_id
 _format_decimal_qty = format_order_quantity
+
+
+def _parse_positive_float(raw: Optional[str]) -> Optional[float]:
+    if raw is None:
+        return None
+    text = str(raw).replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        parsed = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(parsed) or parsed <= 0:
+        return None
+    return parsed
+
+
+def _format_amount(amount: float, *, currency: str) -> str:
+    code = currency.upper()
+    if code == "KRW":
+        return f"{amount:,.0f} KRW"
+    if code == "USD":
+        return f"${amount:,.2f}"
+    return f"{amount:,.2f} {code}"
+
+
+def _is_fractional_market_buy(event: ParsedTossOrderEvent) -> bool:
+    """Return True for Toss amount-based / fractional market buy orders."""
+    if event.order_type != "MARKET" or event.side != "BUY":
+        return False
+    if _parse_positive_float(event.order_amount) is not None:
+        return True
+    return "." in event.quantity or "." in event.filled_quantity
+
+
+def _resolve_effective_event(event: ParsedTossOrderEvent) -> str:
+    """Normalize completed fractional market buys that Toss WS emits as PARTIAL_FILL."""
+    if event.event == "PARTIAL_FILL":
+        if event.status == "FILLED":
+            return "FILL"
+        if (
+            _is_fractional_market_buy(event)
+            and _parse_positive_float(event.filled_quantity) is not None
+        ):
+            return "FILL"
+    return event.event
+
+
+def _format_filled_amount_suffix(event: ParsedTossOrderEvent) -> str:
+    """Format `` ($37.03)`` execution amount suffix for fractional market buys."""
+    if not _is_fractional_market_buy(event):
+        return ""
+    amount = _parse_positive_float(event.filled_amount)
+    if amount is None:
+        qty = _parse_positive_float(event.filled_quantity)
+        price = _parse_positive_float(event.average_filled_price)
+        if qty is not None and price is not None:
+            amount = qty * price
+    if amount is None:
+        return ""
+    return f" ({_format_amount(amount, currency=event.currency)})"
 
 
 def _format_price(
@@ -454,10 +516,12 @@ class TossEventHandler:
     def _record_order_event(
         self,
         event: ParsedTossOrderEvent,
+        *,
+        effective_event: Optional[str] = None,
     ) -> tuple[bool, Optional[OrderAttribution]]:
         if self._order_event_recorder is None:
             return False, None
-        lifecycle_type = _TOSS_WS_EVENT_TO_LIFECYCLE.get(event.event)
+        lifecycle_type = _TOSS_WS_EVENT_TO_LIFECYCLE.get(effective_event or event.event)
         if not lifecycle_type:
             return True, None
 
@@ -497,16 +561,18 @@ class TossEventHandler:
             return True, None
 
     def _handle_order_event(self, event: ParsedTossOrderEvent) -> None:
+        effective_event = _resolve_effective_event(event)
         time_str = _format_event_time(event.ordered_at, event.canceled_at)
         side_label = _format_side_label(event.side, event.order_type, event.time_in_force)
 
-        if event.event in {"FILL", "PARTIAL_FILL"}:
+        if effective_event in {"FILL", "PARTIAL_FILL"}:
             price_text = _format_price(
                 event.average_filled_price or event.price,
                 currency=event.currency,
                 order_type=event.order_type,
                 order_amount=event.order_amount,
             )
+            amount_suffix = _format_filled_amount_suffix(event)
         else:
             price_text = _format_price(
                 event.price,
@@ -514,13 +580,16 @@ class TossEventHandler:
                 order_type=event.order_type,
                 order_amount=event.order_amount,
             )
+            amount_suffix = ""
 
-        if event.event == "PARTIAL_FILL":
+        if effective_event == "PARTIAL_FILL":
             qty_text = f"{event.filled_quantity}/{event.quantity}"
-        elif event.event == "FILL" and event.filled_quantity != "0":
+        elif effective_event == "FILL" and event.filled_quantity != "0":
             qty_text = event.filled_quantity
         else:
             qty_text = event.quantity
+
+        price_display = f"{price_text}{amount_suffix}"
 
         stock_info = self._stock_info_lookup(event.symbol) or {}
         stock_name = str(stock_info.get("name", "")).strip()
@@ -529,33 +598,44 @@ class TossEventHandler:
             f"{stock_name} ({event.symbol})" if is_kr and stock_name else event.symbol
         )
 
-        recorder_enabled, attribution = self._record_order_event(event)
+        recorder_enabled, attribution = self._record_order_event(
+            event,
+            effective_event=effective_event,
+        )
         origin_badge = (
             f"[{attribution.label}]"
             if attribution is not None
             else ("[MANUAL]" if recorder_enabled else "")
         )
 
+        event_log_label = (
+            f"{effective_event}(raw={event.event},status={event.status})"
+            if effective_event != event.event
+            else effective_event
+        )
         logging.info(
             "[TossWS] %s|%s|%s|%s%s|Qty:%s|Prc:%s|No:%s",
             time_str,
             side_label,
-            event.event,
+            event_log_label,
             f"{origin_badge}|" if origin_badge else "",
             event.symbol,
             qty_text,
-            price_text,
+            price_display,
             _mask_order_id(event.order_id),
         )
 
-        if event.event in _INTERMEDIATE_EVENTS:
+        if effective_event in _INTERMEDIATE_EVENTS:
             return
 
-        tag, emoji = _EVENT_TAG_AND_EMOJI.get(event.event, (event.event or "OTH", "📌"))
+        tag, emoji = _EVENT_TAG_AND_EMOJI.get(
+            effective_event,
+            (effective_event or "OTH", "📌"),
+        )
         alert_level = "ERROR" if "REJ" in tag else "INFO"
 
         self._alert_publisher(
-            f"[TOSS]{origin_badge}[{tag}] {side_label} {event.symbol} {qty_text} @ {price_text}",
+            f"[TOSS]{origin_badge}[{tag}] {side_label} {event.symbol} {qty_text} @ {price_display}",
             level=alert_level,
         )
 
@@ -564,11 +644,11 @@ class TossEventHandler:
                 emoji=emoji,
                 title=f"[TOSS]{origin_badge} {tag}",
                 header_suffix=f"{side_label} {display_target}",
-                body_lines=(f"Qty: {qty_text} @ {price_text}",),
+                body_lines=(f"Qty: {qty_text} @ {price_display}",),
             )
         )
 
-        if event.event in _TERMINAL_EVENTS:
+        if effective_event in _TERMINAL_EVENTS:
             self._order_remover(event.order_id)
 
         self.schedule_open_order_sync()
