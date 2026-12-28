@@ -84,6 +84,7 @@ class StrategyExecutionDependencies:
     orderable_usd_cache: Dict[str, float] = field(default_factory=dict)
     history_broker_name: str | None = None
     history_lock: Callable[[], ContextManager[Any]] = nullcontext
+    track_order_submission: Callable[[], ContextManager[Any]] = nullcontext
 
 
 class StrategyExecutionRuntime:
@@ -107,6 +108,7 @@ class StrategyExecutionRuntime:
         return OrderReportService(
             execute_order=self.dependencies.execute_order,
             sleep=time.sleep,
+            track_submission=self.dependencies.track_order_submission,
         )
 
     def order_submission_service(self) -> DurableOrderSubmissionService:

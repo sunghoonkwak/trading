@@ -2,6 +2,7 @@
 """Infrastructure adapter for cross-broker open-order administration."""
 
 import logging
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Optional, Tuple
 
@@ -24,12 +25,19 @@ class OpenOrderFetchError(RuntimeError):
 
 
 _order_modified_callback = None
+_order_submission_tracker = None
 
 
 def configure_order_modified_callback(callback) -> None:
     """Register callback ``(broker, old_order_id, new_order_id)`` for modified orders."""
     global _order_modified_callback
     _order_modified_callback = callback
+
+
+def configure_order_submission_tracker(tracker) -> None:
+    """Register context-manager factory ``(broker) -> ContextManager`` for order modifies."""
+    global _order_submission_tracker
+    _order_submission_tracker = tracker
 
 
 def _notify_order_modified(
@@ -550,18 +558,27 @@ def execute_manage_action(
         market,
     )
 
+    broker = "toss" if str(market or "").strip().upper() == "TOSS" else "kis"
+    submission_ctx = (
+        _order_submission_tracker(broker)
+        if action_type == "1" and callable(_order_submission_tracker)
+        else nullcontext()
+    )
+
     try:
-        res_df, msg = _execute_manage_action(
-            market,
-            action_type,
-            order_no,
-            t_ord,
-            new_price,
-        )
+        with submission_ctx:
+            res_df, msg = _execute_manage_action(
+                market,
+                action_type,
+                order_no,
+                t_ord,
+                new_price,
+            )
+
+            if res_df is not None and action_type == "1":
+                _notify_order_modified(market, str(order_no), res_df)
 
         if res_df is not None:
-            if action_type == "1":
-                _notify_order_modified(market, str(order_no), res_df)
             logging.info(
                 "[OrderAdmin] %s success: %s | Msg: %s",
                 action_name,

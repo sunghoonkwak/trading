@@ -105,6 +105,7 @@ class TradingSystem:
             return
         self._strategy_runtime = runtime_wiring.build_strategy_execution_runtime(
             portfolio_reader_factory=self._build_portfolio_service,
+            order_lifecycle_service=self._get_order_lifecycle_service(),
         )
 
     def initialize_telegram(self):

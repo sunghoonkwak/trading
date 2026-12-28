@@ -1,7 +1,8 @@
 """Application use cases for order execution and structured result data."""
 
 from collections.abc import Callable
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, ContextManager
 from uuid import uuid4
 
 from application.ports import StrategyOrderExecutor
@@ -46,10 +47,12 @@ class OrderReportService:
         execute_order: Callable[[StrategyOrder], tuple[bool, str]] | StrategyOrderExecutor,
         sleep: Callable[[int], None] | None = None,
         reconcile_order: Callable[[str], bool] | None = None,
+        track_submission: Callable[[], ContextManager[Any]] = nullcontext,
     ) -> None:
         self._execute_order = execute_order
         self._sleep = sleep
         self._reconcile_order = reconcile_order
+        self._track_submission = track_submission
 
     def execute(self, order: StrategyOrder) -> dict[str, Any]:
         """Return channel-neutral execution result data."""
@@ -86,10 +89,11 @@ class OrderReportService:
     ) -> list[dict[str, Any]]:
         """Execute domain orders in the established funding-safe order."""
         def _run_one(order: StrategyOrder) -> dict[str, Any]:
-            result = self.execute(order)
-            if on_order_result is not None:
-                on_order_result(result)
-            return result
+            with self._track_submission():
+                result = self.execute(order)
+                if on_order_result is not None:
+                    on_order_result(result)
+                return result
 
         if not sell_first:
             return [_run_one(order) for order in orders]

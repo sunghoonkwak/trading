@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import sys
+import threading
+import time
 from pathlib import Path
 
 SRC_DIR = Path(__file__).resolve().parents[2] / "src"
@@ -470,3 +472,167 @@ def test_list_unresolved_and_reconcile_orders():
     assert updated == 1
     remaining = service.list_unresolved_orders("toss")
     assert [o["broker_order_id"] for o in remaining] == ["toss-fund-xyz"]
+
+
+def test_ws_event_arriving_before_rest_response_waits_and_attributes_strategy():
+    store_lock = threading.Lock()
+    store = _MemoryHistoryStore([])
+    history_service = StrategyHistoryService(
+        load=store.load,
+        save=store.save,
+        broker_name="toss",
+        lock=lambda: store_lock,
+    )
+    lifecycle = OrderLifecycleService(
+        load=store.load,
+        save=store.save,
+        lock=lambda: store_lock,
+        in_flight_wait_seconds=2.0,
+    )
+
+    order = StrategyOrder("SOXL", OrderSide.BUY, 6, 45.11, reason="Buy Average")
+    ws_started = threading.Event()
+    ws_result = []
+
+    def simulate_ws_pending():
+        ws_started.set()
+        attr = lifecycle.record_broker_event(
+            BrokerOrderEvent(
+                broker="toss",
+                order_id="toss-race-order-1",
+                event_type="OPEN",
+                filled_qty=0,
+                is_cumulative=True,
+                event_time="2026-12-28T19:10:59+09:00",
+            )
+        )
+        ws_result.append(attr)
+
+    ws_thread = threading.Thread(target=simulate_ws_pending)
+
+    def fake_execute(submitted: StrategyOrder):
+        # WS frame arrives BEFORE HTTP response returns and before broker_order_id is saved.
+        ws_thread.start()
+        assert ws_started.wait(timeout=1.0)
+        time.sleep(0.05)
+        submitted.broker_order_id = "toss-race-order-1"
+        return True, "Success"
+
+    report = build_base_report("2026-12-28", {"is_market_open": True})
+    submit_strategy_orders(
+        report=report,
+        strategy_key="raoeo",
+        today_str="2026-12-28",
+        orders=[order],
+        history_service=history_service,
+        order_report_service=OrderReportService(
+            execute_order=fake_execute,
+            track_submission=lambda: lifecycle.track_submission("toss"),
+        ),
+    )
+    ws_thread.join(timeout=2.0)
+
+    assert not ws_thread.is_alive()
+    assert len(ws_result) == 1
+    assert ws_result[0] is not None
+    assert ws_result[0].label == "RAOEO"
+    assert ws_result[0].execution_status == "OPEN"
+    saved = store.data[0]["brokers"]["toss"]["raoeo"]["orders"][0]
+    assert saved["broker_order_id"] == "toss-race-order-1"
+    assert saved["execution_status"] == "OPEN"
+
+
+def test_manual_order_during_in_flight_submission_still_returns_none():
+    store_lock = threading.Lock()
+    store = _MemoryHistoryStore([])
+    history_service = StrategyHistoryService(
+        load=store.load,
+        save=store.save,
+        broker_name="toss",
+        lock=lambda: store_lock,
+    )
+    lifecycle = OrderLifecycleService(
+        load=store.load,
+        save=store.save,
+        lock=lambda: store_lock,
+        in_flight_wait_seconds=2.0,
+    )
+
+    order = StrategyOrder("FAS", OrderSide.SELL, 16, 167.79, reason="Sell LOC")
+    ws_started = threading.Event()
+    manual_result = []
+
+    def simulate_manual_ws():
+        ws_started.set()
+        attr = lifecycle.record_broker_event(
+            BrokerOrderEvent(
+                broker="toss",
+                order_id="manual-user-order-999",
+                event_type="OPEN",
+                filled_qty=0,
+                is_cumulative=True,
+            )
+        )
+        manual_result.append(attr)
+
+    ws_thread = threading.Thread(target=simulate_manual_ws)
+
+    def fake_execute(submitted: StrategyOrder):
+        ws_thread.start()
+        assert ws_started.wait(timeout=1.0)
+        time.sleep(0.03)
+        submitted.broker_order_id = "toss-strat-order-1"
+        return True, "Success"
+
+    report = build_base_report("2026-12-28", {"is_market_open": True})
+    submit_strategy_orders(
+        report=report,
+        strategy_key="raoeo",
+        today_str="2026-12-28",
+        orders=[order],
+        history_service=history_service,
+        order_report_service=OrderReportService(
+            execute_order=fake_execute,
+            track_submission=lambda: lifecycle.track_submission("toss"),
+        ),
+    )
+    ws_thread.join(timeout=2.0)
+
+    assert not ws_thread.is_alive()
+    assert manual_result == [None]
+
+
+def test_in_flight_wait_is_bounded_and_broker_scoped():
+    store = _MemoryHistoryStore([])
+    lifecycle = OrderLifecycleService(
+        load=store.load,
+        save=store.save,
+        in_flight_wait_seconds=0.05,
+    )
+
+    with lifecycle.track_submission("toss"):
+        # Different broker does not wait for toss's in-flight submission
+        t0 = time.monotonic()
+        kis_attr = lifecycle.record_broker_event(
+            BrokerOrderEvent(
+                broker="kis",
+                order_id="999999",
+                event_type="OPEN",
+            )
+        )
+        kis_elapsed = time.monotonic() - t0
+        assert kis_attr is None
+        assert kis_elapsed < 0.04
+
+        # Same broker waits up to in_flight_wait_seconds then returns None
+        t1 = time.monotonic()
+        toss_attr = lifecycle.record_broker_event(
+            BrokerOrderEvent(
+                broker="toss",
+                order_id="unknown-order",
+                event_type="OPEN",
+            )
+        )
+        toss_elapsed = time.monotonic() - t1
+        assert toss_attr is None
+        assert 0.04 <= toss_elapsed < 0.5

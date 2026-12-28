@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import nullcontext
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ContextManager
@@ -13,6 +15,7 @@ from zoneinfo import ZoneInfo
 from domain.order_formatting import normalize_broker_order_id
 
 _KST = ZoneInfo("Asia/Seoul")
+_DEFAULT_IN_FLIGHT_WAIT_SECONDS = 3.0
 
 TERMINAL_EXECUTION_STATUSES = frozenset({"FILLED", "CANCELED", "REJECTED", "EXPIRED"})
 
@@ -399,11 +402,41 @@ class OrderLifecycleService:
         save: Callable[[list[dict[str, Any]]], bool],
         lock: Callable[[], ContextManager[Any]] = nullcontext,
         now_provider: Callable[[], str] = _now_iso,
+        in_flight_wait_seconds: float = _DEFAULT_IN_FLIGHT_WAIT_SECONDS,
     ) -> None:
         self._load = load
         self._save = save
         self._lock = lock
         self._now = now_provider
+        self._in_flight_wait_seconds = max(0.0, float(in_flight_wait_seconds))
+        self._in_flight_cond = threading.Condition()
+        self._in_flight_counts: dict[str, int] = {}
+        self._submission_generations: dict[str, int] = {}
+
+    @contextmanager
+    def track_submission(self, broker: str) -> Iterator[None]:
+        """Mark a broker order submission in flight until its broker ID is persisted."""
+        broker_key = str(broker or "").strip().lower()
+        if not broker_key:
+            yield
+            return
+        with self._in_flight_cond:
+            self._in_flight_counts[broker_key] = (
+                self._in_flight_counts.get(broker_key, 0) + 1
+            )
+        try:
+            yield
+        finally:
+            with self._in_flight_cond:
+                remaining = self._in_flight_counts.get(broker_key, 1) - 1
+                if remaining <= 0:
+                    self._in_flight_counts.pop(broker_key, None)
+                else:
+                    self._in_flight_counts[broker_key] = remaining
+                self._submission_generations[broker_key] = (
+                    self._submission_generations.get(broker_key, 0) + 1
+                )
+                self._in_flight_cond.notify_all()
 
     def _safe_load(self) -> list[dict[str, Any]]:
         history = self._load()
@@ -479,13 +512,47 @@ class OrderLifecycleService:
         """Update a matched strategy order's lifecycle state and return its attribution.
 
         Returns ``None`` when the order does not belong to any recorded strategy
-        order (indicating a manual order).
+        order (indicating a manual order). If a strategy submission is currently
+        in flight for the same broker, waits briefly for it to persist its
+        ``broker_order_id`` before classifying an unmatched event as manual.
         """
         broker_key = str(event.broker or "").strip().lower()
         event_type = str(event.event_type or "").strip().upper()
         if not broker_key or not event_type:
             return None
 
+        deadline: float | None = None
+        while True:
+            with self._in_flight_cond:
+                gen_before = self._submission_generations.get(broker_key, 0)
+
+            attribution = self._record_broker_event_once(broker_key, event_type, event)
+            if attribution is not None:
+                return attribution
+
+            if self._in_flight_wait_seconds <= 0:
+                return None
+
+            with self._in_flight_cond:
+                while (
+                    self._submission_generations.get(broker_key, 0) == gen_before
+                    and self._in_flight_counts.get(broker_key, 0) > 0
+                ):
+                    if deadline is None:
+                        deadline = time.monotonic() + self._in_flight_wait_seconds
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return None
+                    self._in_flight_cond.wait(timeout=remaining)
+                if self._submission_generations.get(broker_key, 0) == gen_before:
+                    return None
+
+    def _record_broker_event_once(
+        self,
+        broker_key: str,
+        event_type: str,
+        event: BrokerOrderEvent,
+    ) -> OrderAttribution | None:
         with self._lock():
             history = self._safe_load()
             found = _find_matching_order(

@@ -4,6 +4,7 @@
 import logging
 import os
 import threading
+from contextlib import nullcontext
 from typing import Any, Callable, Iterable
 
 
@@ -136,6 +137,7 @@ def build_portfolio_service(
 def build_strategy_execution_runtime(
     *,
     portfolio_reader_factory: Callable[[], Any],
+    order_lifecycle_service: Any = None,
 ) -> Any:
     """Compose isolated broker runtimes wrapped by MultiBrokerStrategyExecutionRuntime."""
     from application.multi_broker_strategy_runtime import (
@@ -185,6 +187,11 @@ def build_strategy_execution_runtime(
             get_market_status=market_signals.get_us_market_status,
             history_broker_name=broker_name,
             history_lock=lambda: file_lock(ConfigFile.STRATEGY_HISTORY),
+            track_order_submission=(
+                (lambda name=broker_name: order_lifecycle_service.track_submission(name))
+                if order_lifecycle_service is not None
+                else nullcontext
+            ),
         )
         runtimes[broker_name] = StrategyExecutionRuntime(dependencies)
     return MultiBrokerStrategyExecutionRuntime(
@@ -502,6 +509,11 @@ def configure_kis_runtime_adapters(
         )
         if callable(configure_modified):
             configure_modified(order_lifecycle_service.link_replaced_order)
+        configure_tracker = getattr(
+            order_admin, "configure_order_submission_tracker", None
+        )
+        if callable(configure_tracker):
+            configure_tracker(order_lifecycle_service.track_submission)
 
     configure_state_publisher(publish_kis_auth_state)
     configure_runtime_collaborators(

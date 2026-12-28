@@ -20,3 +20,7 @@ order.
   lifecycle fields when `StrategyHistoryService` rewrites an entry.
 - Supports linking replacement order IDs on modify (`link_replaced_order`) and
   periodic/startup REST reconciliation for unresolved orders (`reconcile_orders`).
+- Exposes `track_submission(broker)` so `record_broker_event()` waits briefly
+  (bounded) for an in-flight broker submission or order modification to persist
+  its `broker_order_id` before falling back to `[MANUAL]`, eliminating
+  WebSocket-before-REST attribution races.

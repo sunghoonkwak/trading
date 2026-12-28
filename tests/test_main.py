@@ -669,11 +669,15 @@ def test_strategy_runtime_composes_broker_scoped_v2_dependencies(monkeypatch):
 
     children = system._strategy_runtime._runtimes
     assert set(children) == {"toss", "kis"}
+    lifecycle = system._get_order_lifecycle_service()
     for broker, child in children.items():
         dependencies = child.dependencies
         assert dependencies.history_broker_name == broker
         assert dependencies.strategy_broker_name() == broker
         assert dependencies.load_strategy_config()["raoeo"]["account"] == broker
+        with dependencies.track_order_submission():
+            assert lifecycle._in_flight_counts.get(broker) == 1
+        assert broker not in lifecycle._in_flight_counts
 
 
 class _Response:
