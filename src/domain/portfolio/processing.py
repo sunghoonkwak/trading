@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
 """Portfolio transformation helpers."""
 
+import math
 from collections.abc import Iterable, Mapping
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
+from domain.portfolio.scope import (
+    BROKER_ACCOUNT_NAMES,
+    PORTFOLIO_SCOPE_KIS,
+    PORTFOLIO_SCOPE_TOSS,
+)
 from domain.portfolio.symbols import is_kr_asset
 
 
@@ -353,3 +359,66 @@ class PortfolioProcessor:
             for ticker, (invest, qty) in totals.items()
             if qty > 0 and invest > 0
         }
+
+    @staticmethod
+    def extract_broker_usd_cash(data: Mapping[str, Any]) -> Dict[str, Optional[float]]:
+        """Extract per-broker USD cash balances for KIS and Toss.
+
+        Returns ``{"kis": float | None, "toss": float | None}``. A broker maps
+        to ``0.0`` when present in ``accounts`` or ``cash_holdings`` with no
+        USD cash rows, and to ``None`` when absent from the payload.
+        """
+        raw = data.get("raw") if isinstance(data.get("raw"), Mapping) else data
+        raw_accounts = raw.get("accounts")
+        accounts = raw_accounts if isinstance(raw_accounts, list) else data.get("accounts")
+        if not isinstance(accounts, list):
+            accounts = []
+
+        raw_cash = raw.get("cash_holdings")
+        cash_holdings = raw_cash if isinstance(raw_cash, list) else data.get("cash_holdings")
+        if not isinstance(cash_holdings, list):
+            cash_holdings = []
+
+        result: Dict[str, Optional[float]] = {}
+        for broker_key in (PORTFOLIO_SCOPE_KIS, PORTFOLIO_SCOPE_TOSS):
+            account_name = BROKER_ACCOUNT_NAMES[broker_key]
+            matching_ids: set[str] = set()
+            has_account = False
+            for account in accounts:
+                if not isinstance(account, Mapping):
+                    continue
+                if str(account.get("name", "")).strip() == account_name:
+                    has_account = True
+                    acc_id = account.get("id")
+                    if acc_id is not None:
+                        matching_ids.add(str(acc_id))
+
+            has_cash_entry = False
+            usd_total = 0.0
+            for cash in cash_holdings:
+                if not isinstance(cash, Mapping):
+                    continue
+                cash_acc_id = cash.get("account_id")
+                matches_broker = (
+                    str(cash.get("account_name", "")).strip() == account_name
+                    or str(cash.get("account_key", "")).strip() == account_name
+                    or (cash_acc_id is not None and str(cash_acc_id) in matching_ids)
+                )
+                if not matches_broker:
+                    continue
+                has_cash_entry = True
+                if str(cash.get("currency", "")).strip().upper() != "USD":
+                    continue
+                raw_amount = cash.get("amount")
+                if isinstance(raw_amount, bool) or raw_amount is None:
+                    continue
+                try:
+                    amount = float(str(raw_amount).replace(",", ""))
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(amount):
+                    usd_total += amount
+
+            result[broker_key] = usd_total if (has_account or has_cash_entry) else None
+
+        return result

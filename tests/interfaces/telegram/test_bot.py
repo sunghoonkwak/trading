@@ -1116,6 +1116,61 @@ def test_format_portfolio_summary_scales_us_assets_in_thousands_and_handles_none
 
     assert "Rate: 0.0" in none_rate_text
     assert "🇺🇸 <b>US Assets</b>: $10.0K (100.0%)" in none_rate_text
+    assert "USD Cash:" not in none_rate_text
+
+
+def test_format_portfolio_summary_shows_kis_and_toss_usd_cash():
+    from interfaces.telegram import portfolio_formatter
+
+    base_data = {
+        "total_value_usd": 80_000.0,
+        "exchange_rate": 1400.0,
+        "stats": {
+            "us_stock_usd": 50_000.0,
+            "us_cash_usd": 1_802.45,
+            "us_pct": 64.8,
+            "us_cash_ratio": 3.5,
+            "kr_stock_krw": 20_000_000.0,
+            "kr_cash_krw": 8_000_000.0,
+            "kr_pct": 35.2,
+            "kr_cash_ratio": 28.6,
+            "total_cash_usd": 7_516.74,
+        },
+        "raw": {
+            "accounts": [
+                {"id": "acc_01", "name": "한국투자증권"},
+                {"id": "acc_02", "name": "토스"},
+            ],
+            "cash_holdings": [
+                {
+                    "account_id": "acc_01",
+                    "account_name": "한국투자증권",
+                    "currency": "USD",
+                    "amount": 1234.56,
+                },
+                {
+                    "account_id": "acc_02",
+                    "account_name": "토스",
+                    "currency": "USD",
+                    "amount": 567.89,
+                },
+            ],
+        },
+    }
+
+    text = portfolio_formatter.format_portfolio_summary(base_data, lambda: 52.0)
+    assert "  USD Cash: KIS $1,234.56 | Toss $567.89" in text
+    assert text.index("  USD Cash: KIS $1,234.56 | Toss $567.89") < text.index("🇰🇷 <b>KR Assets</b>")
+
+    partial_data = {
+        **base_data,
+        "raw": {
+            "accounts": [{"id": "acc_02", "name": "토스"}],
+            "cash_holdings": [],
+        },
+    }
+    partial_text = portfolio_formatter.format_portfolio_summary(partial_data, lambda: 52.0)
+    assert "  USD Cash: KIS N/A | Toss $0.00" in partial_text
 
 
 def test_unauthorized_chat_is_blocked_and_authorized_chat_passes():

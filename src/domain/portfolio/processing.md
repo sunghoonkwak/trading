@@ -13,8 +13,9 @@ dependencies (no KIS worker, Telegram, display alerts, or file persistence).
   totals, total portfolio value, and market/cash ratios while safely handling
   missing or non-positive exchange rates (`0.0`).
 - `PortfolioProcessor.calculate_equity_totals`, `aggregate_ticker_holdings`,
-  and `calculate_average_prices`: provide reusable equity rollups and average
-  cost/price aggregations consumed by interfaces and quote tracking.
+  `calculate_average_prices`, and `extract_broker_usd_cash`: provide reusable
+  equity rollups, average cost/price aggregations, and per-broker (KIS/Toss)
+  USD cash extraction consumed by interfaces and quote tracking.
 
 ## Boundary
 

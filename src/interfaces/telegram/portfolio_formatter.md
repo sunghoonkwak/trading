@@ -3,7 +3,8 @@
 Telegram HTML presentation helpers for portfolio and open-order responses:
 
 - `format_portfolio_summary()`: formats totals, cash ratio, US/KR asset
-  statistics, exchange rate, and Fear & Greed index; renders application errors
+  statistics, KIS/Toss USD cash breakdown (when broker accounts/cash data are
+  present), exchange rate, and Fear & Greed index; renders application errors
   safely.
 - `format_weight_diffs()`: formats significant target-weight differences (with
   group totals and main ticker quantities) and cash weight summary.

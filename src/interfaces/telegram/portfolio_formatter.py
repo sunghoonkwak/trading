@@ -10,6 +10,8 @@ from domain.order_formatting import (
     first_present_value,
     format_order_quantity,
 )
+from domain.portfolio.processing import PortfolioProcessor
+from domain.portfolio.scope import PORTFOLIO_SCOPE_KIS, PORTFOLIO_SCOPE_TOSS
 from domain.portfolio.symbols import is_kr_asset
 
 
@@ -25,6 +27,10 @@ def format_portfolio_summary(
     total_usd = data.get("total_value_usd", 0)
     rate = data.get("exchange_rate") or 0
     total_krw = total_usd * rate if rate > 0 else 0
+    broker_usd_cash = PortfolioProcessor.extract_broker_usd_cash(data)
+    kis_usd = broker_usd_cash.get(PORTFOLIO_SCOPE_KIS)
+    toss_usd = broker_usd_cash.get(PORTFOLIO_SCOPE_TOSS)
+
     lines = [
         f"💰 <b>Portfolio Summary</b> (Rate: {rate:,.1f} | F&G: {fg_index})",
         "",
@@ -33,11 +39,19 @@ def format_portfolio_summary(
         "",
         f"🇺🇸 <b>US Assets</b>: ${(stats.get('us_stock_usd', 0) + stats.get('us_cash_usd', 0)) / 1000:,.1f}K ({stats.get('us_pct', 0):.1f}%)",
         f"  Stock: ${stats.get('us_stock_usd', 0)/1000:,.1f}K | Cash: {stats.get('us_cash_ratio', 0):.1f}%",
-        f"🇰🇷 <b>KR Assets</b>: ₩{(stats.get('kr_stock_krw', 0) + stats.get('kr_cash_krw', 0))/1000000:,.1f}M ({stats.get('kr_pct', 0):.1f}%)",
-        f"  Stock: ₩{stats.get('kr_stock_krw', 0)/1000000:,.1f}M | Cash: {stats.get('kr_cash_ratio', 0):.1f}%",
-        "",
-        "📊 <i>Select a ticker below or type directly:</i>",
     ]
+    if kis_usd is not None or toss_usd is not None:
+        kis_str = f"${kis_usd:,.2f}" if kis_usd is not None else "N/A"
+        toss_str = f"${toss_usd:,.2f}" if toss_usd is not None else "N/A"
+        lines.append(f"  USD Cash: KIS {kis_str} | Toss {toss_str}")
+    lines.extend(
+        [
+            f"🇰🇷 <b>KR Assets</b>: ₩{(stats.get('kr_stock_krw', 0) + stats.get('kr_cash_krw', 0))/1000000:,.1f}M ({stats.get('kr_pct', 0):.1f}%)",
+            f"  Stock: ₩{stats.get('kr_stock_krw', 0)/1000000:,.1f}M | Cash: {stats.get('kr_cash_ratio', 0):.1f}%",
+            "",
+            "📊 <i>Select a ticker below or type directly:</i>",
+        ]
+    )
     return "\n".join(lines)
 
 

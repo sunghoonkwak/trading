@@ -480,3 +480,65 @@ def test_portfolio_processor_aligns_cur_price_between_merge_and_stats():
     assert merged["MSFT"]["cur_price"] == pytest.approx(400.0)
     assert total_usd == pytest.approx(5 * 150.0 + 400.0)
     assert stats["total_usd"] == pytest.approx(total_usd)
+
+
+def test_extract_broker_usd_cash_handles_present_zero_missing_and_other_accounts():
+    from domain.portfolio.processing import PortfolioProcessor
+
+    payload = {
+        "raw": {
+            "accounts": [
+                {"id": "acc_01", "name": "한국투자증권"},
+                {"id": "acc_02", "name": "토스"},
+                {"id": "acc_03", "name": "ISA"},
+            ],
+            "cash_holdings": [
+                {
+                    "account_id": "acc_01",
+                    "account_name": "한국투자증권",
+                    "currency": "USD",
+                    "amount": 1234.56,
+                },
+                {
+                    "account_id": "acc_01",
+                    "account_name": "한국투자증권",
+                    "currency": "KRW",
+                    "amount": 500000.0,
+                },
+                {
+                    "account_id": "acc_02",
+                    "currency": "USD",
+                    "amount": 567.89,
+                },
+                {
+                    "account_id": "acc_03",
+                    "account_name": "ISA",
+                    "currency": "USD",
+                    "amount": 9999.0,
+                },
+            ],
+        }
+    }
+
+    assert PortfolioProcessor.extract_broker_usd_cash(payload) == {
+        "kis": pytest.approx(1234.56),
+        "toss": pytest.approx(567.89),
+    }
+
+    # Broker present in accounts with $0 USD cash resolves to 0.0; absent broker resolves to None
+    zero_and_missing = {
+        "accounts": [{"id": "acc_01", "name": "한국투자증권"}],
+        "cash_holdings": [
+            {"account_id": "acc_01", "currency": "KRW", "amount": 100000.0}
+        ],
+    }
+    assert PortfolioProcessor.extract_broker_usd_cash(zero_and_missing) == {
+        "kis": 0.0,
+        "toss": None,
+    }
+
+    # Minimal payload without accounts or cash_holdings returns None for both
+    assert PortfolioProcessor.extract_broker_usd_cash({"stats": {}}) == {
+        "kis": None,
+        "toss": None,
+    }
