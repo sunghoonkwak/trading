@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+
+# Run static quality gates matching .github/workflows/ci.yml whenever
+# Python files or pyproject.toml are included in the commit.
+staged_relevant="$(git diff --cached --name-only | awk '/\.py$/ || $0 == "pyproject.toml" { print }')"
+if [ -z "$staged_relevant" ]; then
+  exit 0
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+resolve_tool() {
+  tool_name="$1"
+  if [ -x "$repo_root/venv/bin/$tool_name" ]; then
+    printf '%s\n' "$repo_root/venv/bin/$tool_name"
+    return 0
+  fi
+  if command -v "$tool_name" >/dev/null 2>&1; then
+    command -v "$tool_name"
+    return 0
+  fi
+  echo "[pre-commit] Required tool '$tool_name' not found (expected venv/bin/$tool_name or PATH)." >&2
+  echo "[pre-commit] Install dev tools with: venv/bin/pip install -r requirements-dev.txt" >&2
+  return 1
+}
+
+ruff_bin="$(resolve_tool ruff)"
+mypy_bin="$(resolve_tool mypy)"
+
+echo "[pre-commit] Running ruff check src tests..."
+"$ruff_bin" check src tests
+
+echo "[pre-commit] Running mypy..."
+"$mypy_bin"

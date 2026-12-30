@@ -368,7 +368,10 @@ class PortfolioProcessor:
         to ``0.0`` when present in ``accounts`` or ``cash_holdings`` with no
         USD cash rows, and to ``None`` when absent from the payload.
         """
-        raw = data.get("raw") if isinstance(data.get("raw"), Mapping) else data
+        raw_candidate = data.get("raw")
+        raw: Mapping[str, Any] = (
+            raw_candidate if isinstance(raw_candidate, Mapping) else data
+        )
         raw_accounts = raw.get("accounts")
         accounts = raw_accounts if isinstance(raw_accounts, list) else data.get("accounts")
         if not isinstance(accounts, list):

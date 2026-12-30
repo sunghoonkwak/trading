@@ -25,7 +25,9 @@ host; it is guarded to prevent conflicts with the managed container.
 - `docker compose up -d --build`: build and start the bot on port `8080`.
 - `docker compose restart trading-bot`: restart after source changes.
 - `docker logs -f my-trading-bot`: follow startup and live logs.
-- `docker compose run --rm test`: run tests in Docker.
+- `docker compose run --rm --build test`: build and run tests in Docker.
+- `venv/bin/ruff check src tests`: run lint checks (required by CI).
+- `venv/bin/mypy`: run static type checks on `src/` (required by CI).
 - `venv/bin/pytest tests`: run safe host-side tests first when appropriate.
 - `venv/bin/python scripts/validate_config.py`: validate configuration.
 - `venv/bin/python scripts/backtest/raoeo/backtest_raoeo.py`: run backtests.
@@ -109,8 +111,10 @@ regression coverage into the relevant module directory or delete the temporary
 files before shipping. Do not rely on `tests/tmp/` for permanent coverage.
 
 Strategy, formatter, and state tests should avoid live KIS, Telegram, or market
-calls. For strategy changes, run the relevant tests and backtest scripts; before
-shipping, run `docker compose run --rm test`.
+calls. Before every commit touching Python files or `pyproject.toml`, run the
+same quality gates as CI: `venv/bin/ruff check src tests`, `venv/bin/mypy`, and
+`venv/bin/pytest tests`. For strategy changes, also run the backtest scripts;
+before shipping, run `docker compose run --rm --build test`.
 
 ## Commits And Pull Requests
 
@@ -130,9 +134,10 @@ type(scope): concise subject
 
 Pull requests should describe behavior changes and verification, link related
 issues, and include screenshots or logs for dashboard, Telegram, or
-scheduler-visible changes. Optional local enforcement:
+scheduler-visible changes. Local hook enforcement:
 `git config commit.template .gitmessage` and
-`git config core.hooksPath .githooks`.
+`git config core.hooksPath .githooks` (enforces `ruff` + `mypy` in
+`pre-commit` and commit message formatting in `commit-msg`).
 
 ## Security
 
